@@ -27,14 +27,14 @@ const grounds = {
   grass: { name: 'Grass', color: '#a8be78', o: .72, size: 90, bits: [['blade', '#6f9148', 1.3, .75], ['blade', '#8fae5e', 1.5, .8], ['dot', '#c8d79a', 3, .5]] },
   chips: { name: 'Wood chips', color: '#b98e60', o: .72, size: 50, bits: [['chip', '#8f6239', 2.6, .75], ['chip', '#d9b384', 2.8, .85], ['chip', '#a97547', 2.2, .8]] },
   gravel: { name: 'Gravel', color: '#c8c3b6', o: .72, size: 40, bits: [['dot', '#99958b', 3, .7], ['dot', '#e8e4d9', 3.4, .85], ['dot', '#afa392', 2.2, .8]] },
-  stones: { name: 'Stepping stones', size: 34 },
+  stones: { name: 'Limestone', size: 80 },
   leaves: { name: 'Fallen leaves', color: '#c29a5c', o: .5, size: 60, bits: [['chip', '#b5622f', 3.6, .7], ['chip', '#d59a3a', 3.8, .75], ['chip', '#8c6a35', 3, .7]] },
   woods: { name: 'Woods', color: '#8fa36c', o: .5, size: 160, bits: [['dot', '#5f7a45', 5, .35], ['blade', '#5c7a40', 1.6, .55]] }
 }
 function ground(pts, style, size, seed) {
   const g = grounds[style] || grounds.path; seed = hash(seed)
   if (pts.length === 1) pts = [pts[0], [pts[0][0] + .1, pts[0][1]]]
-  if (style === 'stones') return stroke(line(pts), 'transparent', size) + walk(pts, size * 1.05, 300).map(p => { const r = i => rnd(seed, p.i * 5 + i), w = size * (.36 + r(0) * .1), h = size * (.27 + r(1) * .08); return '<g transform="translate(' + f(p.x + (r(2) - .5) * size * .2) + ' ' + f(p.y + (r(3) - .5) * size * .2) + ') rotate(' + f(p.a * 57.3 + 90 + (r(4) - .5) * 40) + ')"><ellipse rx="' + f(w * 1.05) + '" ry="' + f(h * 1.1) + '" cy="1.5" fill="#6d6a5c" opacity=".35"/><ellipse rx="' + f(w) + '" ry="' + f(h) + '" fill="#cfcabb" stroke="#8d887a" stroke-width="1"/><path d="M' + f(-w * .5) + ' ' + f(-h * .3) + 'Q0 ' + f(-h * .8) + ' ' + f(w * .5) + ' ' + f(-h * .2) + '" stroke="#f2efe4" stroke-width="1.6" fill="none" opacity=".8"/></g>' }).join('')
+  if (style === 'stones') return flagstone(pts, size, seed)
   const total = Math.max(length(pts), size), half = size / 2
   /* A ragged outline: round blobs scattered along both sides, one path per size. */
   let out = stroke(line(pts), g.color, size, g.o)
@@ -57,6 +57,39 @@ function ground(pts, style, size, seed) {
     out += trees.sort((a, b) => a.y - b.y).map(t => t.pine ? pine(t) : '<g transform="translate(' + f(t.x) + ' ' + f(t.y) + ') scale(' + (t.flip ? -1 : 1) + ' 1)"><image href="art/tree.webp" x="' + f(-t.s / 2) + '" y="' + f(-t.s * .82) + '" width="' + f(t.s) + '" height="' + f(t.s) + '"/></g>').join('')
   }
   return out
+}
+const lime = ['#ddd5c1', '#d2cab7', '#e5dcc7', '#c8c1af', '#d9ccae', '#cfc9bd']
+/* One slab: chipped edges, a lit top edge, and the bedding lines and pits limestone has. `r` gives repeatable randomness. */
+function slab(poly, r) {
+  const out = [], cx = poly.reduce((s, p) => s + p[0], 0) / poly.length, cy = poly.reduce((s, p) => s + p[1], 0) / poly.length
+  poly.forEach(([x, y], i) => { const [u, v] = poly[(i + 1) % poly.length], l = Math.hypot(u - x, v - y), cut = Math.min(.3, 2.6 / (l || 1)); if (l < 1) return; const chip = (r(i + 20) - .5) * Math.min(2.6, l * .12), k = .35 + r(i + 40) * .3; out.push([x + (u - x) * cut, y + (v - y) * cut]); if (l > 9) out.push([x + (u - x) * k - (v - y) / l * chip, y + (v - y) * k + (u - x) / l * chip]); out.push([u - (u - x) * cut, v - (v - y) * cut]) })
+  if (out.length < 3) return ''
+  const d = line(out) + 'Z', w = Math.max(...out.map(p => p[0])) - Math.min(...out.map(p => p[0])), h = Math.max(...out.map(p => p[1])) - Math.min(...out.map(p => p[1])), at = (a, b) => f(cx + a * w) + ' ' + f(cy + b * h), t = r(3) - .5
+  let v = '<path d="' + d + '" transform="translate(.7 1.5)" fill="#6d654f" opacity=".4"/><path d="' + d + '" fill="' + lime[Math.floor(r(1) * lime.length)] + '" stroke="#938b77" stroke-width=".9" stroke-linejoin="round"/>'
+  v += '<path d="M' + at(-.3, -.24 + t * .12) + 'L' + at(-.05, -.29) + 'L' + at(.24, -.22 - t * .12) + '" stroke="#f6f0e0" stroke-width="1.1" fill="none" opacity=".55" stroke-linecap="round" stroke-linejoin="round"/>'
+  if (r(4) > .35) v += '<path d="M' + at(-.32, .06 + t * .2) + 'L' + at(-.08, .1 + t * .1) + 'L' + at(.24, .04 - t * .2) + '" stroke="#a69d86" stroke-width=".7" fill="none" opacity=".75" stroke-linecap="round"/>'
+  if (r(5) > .6) v += '<path d="M' + at(-.1, .24) + 'L' + at(.22, .2) + '" stroke="#b3a88d" stroke-width=".8" fill="none" opacity=".7" stroke-linecap="round"/>'
+  return v + '<path d="M' + at(-.18 + t * .2, .2) + 'h.1M' + at(.12, -.05 + t * .2) + 'h.1M' + at(.25 * t, .28) + 'h.1" stroke="#8f8671" stroke-width="1.3" stroke-linecap="round" opacity=".55"/>'
+}
+/* Broken slabs fitted together. Each stone is the patch of ground nearest to its own middle, pulled in a little for the joint. */
+function flagstone(pts, size, seed) {
+  const [ox, oy] = pts[0], half = size / 2, total = length(pts); let cw = Math.max(17, Math.min(38, size * .52)); cw = Math.max(cw, Math.sqrt((total + size) * size / 600 / .74)); const ch = cw * .74
+  const mid = (i, j) => { const n = Math.imul(i, 7349) ^ Math.imul(j, 9151); return [ox + (i + (j & 1) * .5 + (rnd(seed, n) - .5) * .72) * cw, oy + (j + (rnd(seed, n + 77) - .5) * .72) * ch] }
+  const cells = new Map(), reach = Math.max(half - cw * .22, cw * .42)
+  for (const p of walk(pts, ch * .6, 1500)) for (let j = Math.floor((p.y - oy - reach) / ch) - 1; j <= (p.y - oy + reach) / ch + 1; j++) for (let i = Math.floor((p.x - ox - reach) / cw) - 1; i <= (p.x - ox + reach) / cw + 1; i++) { const k = i + ',' + j; if (cells.has(k)) continue; const m = mid(i, j); if (Math.hypot(m[0] - p.x, m[1] - p.y) <= reach) cells.set(k, [i, j, m]) }
+  let bed = '', out = ''; const tufts = stroke(walk(pts, 16, 400).map(p => { const o = (rnd(seed, p.i + 60000) - .5) * size * .8; return 'M' + f(p.x - Math.sin(p.a) * o) + ' ' + f(p.y + Math.cos(p.a) * o) + 'l-2-4m2 4l1-5' }).join(''), '#7f9a58', 1.2, .8)
+  for (const [i, j, [x, y]] of [...cells.values()].sort((a, b) => a[1] - b[1] || a[0] - b[0])) {
+    let poly = [[x - cw, y - cw], [x + cw, y - cw], [x + cw, y + cw], [x - cw, y + cw]]
+    for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) {
+      if (!a && !b) continue
+      const [u, v] = mid(i + a, j + b), l = Math.hypot(u - x, v - y) || 1, nx = (u - x) / l, ny = (v - y) / l, edge = l / 2 - 1.3, side = p => (p[0] - x) * nx + (p[1] - y) * ny - edge, next = []
+      poly.forEach((p, n) => { const q = poly[(n + 1) % poly.length], s = side(p), e = side(q); if (s <= 0) next.push(p); if (s * e < 0) { const k = s / (s - e); next.push([p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k]) } }); poly = next; if (poly.length < 3) break
+    }
+    /* Loose stones on the rim have nothing to fit against, so they are trimmed to a natural size. */
+    if (poly.length > 2) { const most = cw * .68; poly = poly.map(([a, b]) => { const l = Math.hypot(a - x, b - y), k = l > most ? most / l : 1; return [x + (a - x) * k, y + (b - y) * k] }); const n = Math.imul(i, 7349) ^ Math.imul(j, 9151); bed += line(poly) + 'Z'; out += slab(poly, q => rnd(seed, n + 1000 + q * 13)) }
+  }
+  /* The sand they sit in only shows between and just around them. */
+  return stroke(line(pts), 'transparent', size) + '<path d="' + bed + '" fill="#b9ac8a" stroke="#b9ac8a" stroke-width="7" stroke-linejoin="round" opacity=".5"/>' + tufts + out
 }
 function pine({ x, y, s }) {
   let v = '<ellipse rx="' + f(s * .24) + '" ry="' + f(s * .07) + '" cy="1" fill="#4d5a2c" opacity=".25"/><path d="M0 0V-10" stroke="#75563a" stroke-width="5"/>'
@@ -91,11 +124,14 @@ function fence(pts, style, seed) {
 }
 
 /* ---------- edging: low, seen from above ---------- */
-const edgings = { board: 'Boards', stone: 'Field stone', brick: 'Brick', logs: 'Log rounds', woven: 'Woven', metal: 'Steel' }
+const edgings = { board: 'Boards', stone: 'Limestone', brick: 'Brick', logs: 'Log rounds', woven: 'Woven', metal: 'Steel' }
 function edging(pts, style, seed, closed) {
   if (closed) pts = [...pts, pts[0]]
   seed = hash(seed); const hit = stroke(line(pts), 'transparent', 16), r = i => rnd(seed, i)
-  if (style === 'stone') return hit + walk(pts, 11, 600).slice(closed ? 1 : 0).map(p => '<ellipse transform="translate(' + f(p.x) + ' ' + f(p.y) + ') rotate(' + f(p.a * 57.3 + (r(p.i) - .5) * 30) + ')" rx="' + f(5.2 + r(p.i + 700) * 1.8) + '" ry="' + f(4 + r(p.i + 1400) * 1.6) + '" fill="' + ['#c2bcad', '#aaa698', '#d3cbb8', '#b4a894'][Math.floor(r(p.i + 2100) * 4)] + '" stroke="#7b7668" stroke-width="1"/>').join('')
+  if (style === 'stone') return hit + walk(pts, 17, 600).slice(closed ? 1 : 0).map(p => {
+    const q = k => r(p.i * 61 + k), c = Math.cos(p.a), n = Math.sin(p.a), L = 7.6 + q(50) * 1.6, D = 4.4 + q(51) * 2
+    return slab([[-.95, -.8], [.1, -1], [.9, -.85], [1.02, .3], [.75, .95], [-.8, .9], [-1.05, .1]].map(([a, b], k) => { const u = a * L * (.9 + q(k) * .2), v = b * D * (.85 + q(k + 9) * .3); return [p.x + u * c - v * n, p.y + u * n + v * c] }), k => q(k + 100))
+  }).join('')
   if (style === 'brick') return hit + walk(pts, 11.5, 600).slice(1).map(p => '<rect transform="translate(' + f(p.x) + ' ' + f(p.y) + ') rotate(' + f(p.a * 57.3) + ')" x="-10.9" y="-3.6" width="10.3" height="7.2" rx="1" fill="' + ['#b5644a', '#a8573f', '#c2765a'][Math.floor(r(p.i) * 3)] + '" stroke="#743b2b" stroke-width=".8"/>').join('')
   if (style === 'logs') return hit + walk(pts, 8.5, 700).slice(closed ? 1 : 0).map(p => '<g transform="translate(' + f(p.x) + ' ' + f(p.y) + ')"><circle r="' + f(3.9 + r(p.i) * .7) + '" fill="#d3ad7c" stroke="#6b4b2f" stroke-width="1.5"/><circle r="1.6" fill="none" stroke="#a37d52" stroke-width=".7"/></g>').join('')
   if (style === 'woven') { const way = walk(pts, 4, 900), w = s => 'M' + way.map((p, i) => { const d = Math.sin(i / 2 * Math.PI + s) * 2.4; return f(p.x - Math.sin(p.a) * d) + ' ' + f(p.y + Math.cos(p.a) * d) }).join('L'); return hit + stroke(w(0), '#5e452d', 4) + stroke(w(0), '#a57f56', 2.4) + stroke(w(Math.PI), '#5e452d', 3.6) + stroke(w(Math.PI), '#c39d70', 2.2) + walk(pts, 20, 400).map(p => '<circle cx="' + f(p.x) + '" cy="' + f(p.y) + '" r="2.4" fill="#7a5838"/>').join('') }
@@ -129,7 +165,7 @@ const structure = (style, w, h) => '<g transform="scale(' + w / 100 + ' ' + h / 
 /* Small pictures for the chooser. */
 function thumb(kind, style, w = 96, h = 54) {
   const pts = [[8, 36], [w - 8, 36]], wave = [[16, 34], [36, 24], [60, 32], [w - 16, 22]]
-  const body = kind === 'Path' ? style === 'woods' ? '<g transform="scale(.5)">' + ground([[40, 74], [152, 74]], style, 60, 'w') + '</g>' : ground(wave, style, style === 'stones' ? 24 : 28, 'thumb') : kind === 'Fence' ? fence(pts, style, 'thumb') : kind === 'Edging' ? edging([[8, 27], [w - 8, 27]], style, 'thumb') : '<g transform="translate(' + w / 2 + ' ' + h / 2 + ')">' + structure(style, ...(s => { const k = Math.min(50 / s.h, 80 / s.w); return [s.w * k, s.h * k] })(structures[style])) + '</g>'
+  const body = kind === 'Path' ? style === 'woods' ? '<g transform="scale(.5)">' + ground([[40, 74], [152, 74]], style, 60, 'w') + '</g>' : ground(wave, style, style === 'stones' ? 36 : 28, 'thumb') : kind === 'Fence' ? fence(pts, style, 'thumb') : kind === 'Edging' ? edging([[8, 27], [w - 8, 27]], style, 'thumb') : '<g transform="translate(' + w / 2 + ' ' + h / 2 + ')">' + structure(style, ...(s => { const k = Math.min(50 / s.h, 80 / s.w); return [s.w * k, s.h * k] })(structures[style])) + '</g>'
   return '<svg aria-hidden="true" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '">' + body + '</svg>'
 }
 return { grounds, fences, edgings, structures, ground, fence, edging, structure, thumb, length }
