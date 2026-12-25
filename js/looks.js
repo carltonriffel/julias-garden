@@ -103,6 +103,6 @@ const color = p => p?.look?.[1]?.bloom || p?.look?.[1]?.color || '#829250'
 const body = p => p?.look ? draw[p.look[0]](p.look[1]) : draw.plain()
 const symbols = plants => [{ id: 'plain' }, ...plants.filter(p => p.look)].map(p => `<g id="pl-${p.id}">${body(p)}</g><g id="ps-${p.id}">${tiny(p.look ? p : null)}</g>`).join('')
 const thumb = (p, size = 34) => p.tree ? `<img alt="" width="${size}" height="${size}" src="art/${p.tree}.webp">` : `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="-10.5 -10.5 21 21" style="color:${color(p)}">${body(p)}</svg>`
-return { symbols, thumb, flowery, color, body }
+return { symbols, thumb, flowery, color, leafColor, body }
 })()
 if (typeof module !== 'undefined') module.exports = Looks
