@@ -36,9 +36,10 @@ function cleanItem(o) {
   if (o.kind || !Number.isInteger(o.k) || o.k < 0 || o.k > 6 || !(o.w > 0 && o.w <= MAX) || !(o.h > 0 && o.h <= MAX)) return
   const a = { ...base, k: o.k, x: o.x, y: o.y, w: o.w, h: o.h, name: str(o.name, 140) || 'Unnamed' }
   if (o.k < 3) { a.rows = clamp(Math.round(o.rows) || 1, 1, 40); a.gap = o.gap >= 1 ? o.gap : 12 }
-  if (o.plant) Object.assign(a, { plant: true, n: clamp(Math.round(o.n) || 1, 1, 600), color: HEX.test(o.color) ? o.color : '#829250' })
+  if (o.plant) Object.assign(a, { plant: true, n: clamp(Math.round(o.n) || 1, 1, 6000), color: HEX.test(o.color) ? o.color : '#829250' })
   if (str(o.parent, 80)) a.parent = o.parent
   if (o.space > 0 && o.space <= 400) a.space = o.space
+  if (o.plant) { if (o.rows >= 2) a.rows = clamp(Math.round(o.rows), 2, 60); if (o.apart > 0 && o.apart <= 400) a.apart = o.apart; if (o.dir === 'x' || o.dir === 'y') a.dir = o.dir }
   if (['seed', 'sow', 'plant'].includes(o.from)) a.from = o.from
   if (o.fall) a.fall = true
   for (const [k, max] of [['weeks', 20], ['germ', 60], ['mature', 400], ['water', 30]]) if (o[k] >= 1 && o[k] <= max) a[k] = Math.round(o[k])
@@ -210,14 +211,20 @@ function guide(o) {
   if (r?.gap) return { ...named, ...r, id: named?.id }
   return named || (r ? { ...r, id: undefined } : undefined)
 }
-const lengthIn = o => Math.max(o.w, o.h) * 12 / FT
-const fits = (len, inches) => clamp(Math.floor(len * 12 / FT / inches + 1e-6), 1, 600)
-const spaceOf = o => o.space || lengthIn(o) / o.n
-/* When a row changes length, the spacing stays put and the count follows. */
-function refit(o, oldLength) {
-  if (o.n === 1 && !o.space) return
-  const inches = o.space || oldLength * 12 / FT / o.n
-  o.n = fits(Math.max(o.w, o.h), inches)
+/* A planting is a box of evenly spaced rows. `space` is inches between plants, `apart` is inches between rows. */
+const across = o => o.dir ? o.dir === 'x' : o.w >= o.h
+const longOf = o => across(o) ? o.w : o.h, shortOf = o => across(o) ? o.h : o.w, rowsOf = o => o.rows || 1
+const toIn = n => n * 12 / FT
+const fits = (len, inches) => clamp(Math.floor(toIn(len) / inches + 1e-6), 1, 600)
+const spaceOf = o => o.space || toIn(longOf(o)) / (o.n / rowsOf(o))
+const apartOf = o => o.apart || Math.max(toIn(shortOf(o)) / rowsOf(o), P.gapMin(guide(o)) || 0)
+function setRows(o, n) { if (n > 1) o.rows = n; else delete o.rows }
+/* After a box changes size, both spacings stay put and the counts follow: longer adds plants, deeper adds rows. */
+function refit(o, was) {
+  const lone = o.n === 1 && !o.space, space = lone ? Math.max(toIn(longOf(was)), P.gapMax(guide(o)) || 0) : spaceOf(was), apart = apartOf(was)
+  if (shortOf(o) !== shortOf(was)) { const r = clamp(Math.floor(toIn(shortOf(o)) / apart + 1e-6), 1, 60); setRows(o, r); if (r > 1) o.apart = apart }
+  o.n = fits(longOf(o), space) * rowsOf(o)
+  if (lone && o.n > 1) o.space = space
 }
 const kids = (items, b) => items.filter(o => isPlant(o) && o.parent === b.id && !o.over)
 /* The most ground a bed needs at any one time, so an early crop and a late one can share it. */
@@ -227,8 +234,9 @@ function peak(bed, items, g, year) {
 }
 function crowding(o, items, g, year) {
   if (isPlant(o) && !o.over) {
-    const p = guide(o), min = P.gapMin(p), got = lengthIn(o) / o.n
-    if (min && o.n > 1 && got < min * .8) return { text: 'Too close: ' + got.toFixed(got < 10 ? 1 : 0) + ' in apart, ' + p.name + ' needs ' + P.inches(p.gap), room: fits(Math.max(o.w, o.h), min) }
+    const p = guide(o), min = P.gapMin(p), got = toIn(longOf(o)) / (o.n / rowsOf(o)), row = toIn(shortOf(o)) / rowsOf(o)
+    if (min && o.n > rowsOf(o) && got < min * .8) return { text: 'Too close: ' + got.toFixed(got < 10 ? 1 : 0) + ' in apart, ' + p.name + ' needs ' + P.inches(p.gap), room: fits(longOf(o), min) * rowsOf(o) }
+    if (min && rowsOf(o) > 1 && row < min * .8) return { text: 'Rows too close: ' + row.toFixed(row < 10 ? 1 : 0) + ' in apart, ' + p.name + ' needs ' + P.inches(p.gap) }
   }
   if (isBed(o)) {
     const area = o.w * o.h / FT ** 2, need = peak(o, items, g, year)
@@ -373,6 +381,6 @@ function calendarFile(g, year, stampText) {
   }
   return out.concat('END:VCALENDAR', '').join('\r\n')
 }
-return { FT, SOIL, newGarden, newSeason, plan, aim, stage, peak, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, lengthIn, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
+return { FT, SOIL, newGarden, newSeason, plan, aim, stage, peak, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, across, longOf, shortOf, rowsOf, apartOf, setRows, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
 })()
 if (typeof module !== 'undefined') module.exports = Core

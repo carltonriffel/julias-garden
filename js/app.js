@@ -180,16 +180,29 @@ function bound(o) {
   else { if (o.w) { o.w = Math.min(o.w, W()); o.h = Math.min(o.h, H()) } const w = o.w || 0, h = o.h || 0; o.x = clamp(o.x, w / 2, W() - w / 2); o.y = clamp(o.y, h / 2, H() - h / 2) }
 }
 const inside = b => items().filter(o => isPlant(o) && o.parent === b.id)
+const resized = (a, b) => a.w !== b.w || a.h !== b.h
 function reshape(o, x, y, w, h) {
-  const was = { x: o.x, y: o.y, w: o.w, h: o.h }, long = Math.max(o.w, o.h)
+  const was = { ...o }
   Object.assign(o, { x, y, w, h }); bound(o)
-  if (isPlant(o) && Math.max(o.w, o.h) !== long) Core.refit(o, long)
+  if (isPlant(o) && resized(o, was)) { o.dir = was.dir = Core.across(was) ? 'x' : 'y'; Core.refit(o, was) }
   if (isBed(o)) for (const a of inside(o)) {
-    const sx = o.w / was.w, sy = o.h / was.h, len = Math.max(a.w, a.h), single = a.n === 1 && !a.space
+    const sx = o.w / was.w, sy = o.h / was.h, old = { ...a }, wide = Core.across(a), many = Core.rowsOf(a) > 1
     a.x = o.x + (a.x - was.x) * sx; a.y = o.y + (a.y - was.y) * sy
-    if (!single) { if (a.w >= a.h) a.w = Math.max(5, a.w * sx); else a.h = Math.max(5, a.h * sy) }
-    bound(a); if (Math.max(a.w, a.h) !== len) Core.refit(a, len)
+    if (a.n > 1 || a.space) { if (wide || many) a.w = Math.max(5, a.w * sx); if (!wide || many) a.h = Math.max(5, a.h * sy) }
+    bound(a); if (resized(a, old)) { a.dir = old.dir = wide ? 'x' : 'y'; Core.refit(a, old) }
   }
+}
+/* Puts something back exactly as it was, including settings it has gained since. */
+function restore(o, old) { for (const k in o) if (!(k in old)) delete o[k]; Object.assign(o, structuredClone(old)) }
+/* Gives a planting this many rows, growing its box and stepping around its neighbors where there's room. */
+function giveRows(o, n, apart = Core.apartOf(o)) {
+  const wide = Core.across(o), b = by(o.parent), limit = b ? wide ? b.h : b.w : wide ? H() : W(), per = Math.max(1, Math.round(o.n / Core.rowsOf(o))), side = wide ? 'h' : 'w', axis = wide ? 'y' : 'x'
+  if (!o.space && per > 1) o.space = Core.spaceOf(o)
+  o.dir = wide ? 'x' : 'y'; o.apart = Math.min(apart, limit * 12 / FT / n); Core.setRows(o, n); o.n = per * n; o[side] = Math.max(5, n * o.apart * FT / 12)
+  bound(o)
+  if (!b) return
+  const near = inside(b).filter(a => a !== o && !a.over && Math.abs(a[wide ? 'x' : 'y'] - o[wide ? 'x' : 'y']) < (a[wide ? 'w' : 'h'] + o[wide ? 'w' : 'h']) / 2), free = v => near.every(a => Math.abs(a[axis] - v) >= (a[side] + o[side]) / 2 - .5), lo = b[axis] - (limit - o[side]) / 2, hi = b[axis] + (limit - o[side]) / 2
+  for (let d = 0; d <= limit; d += 1) for (const v of [o[axis] + d, o[axis] - d]) if (v >= lo - .01 && v <= hi + .01 && free(v)) { o[axis] = v; return }
 }
 const remove = o => { season().items = items().filter(a => a !== o && a.parent !== o.id); if (!by(selected)) selected = null }
 function erase(o) { const n = isBed(o) ? inside(o).length : 0; change(() => remove(o)); toast('Removed ' + (o.name || (extras[o.kind] || o.kind).toLowerCase()) + (n ? ' and ' + n + (n > 1 ? ' plantings' : ' planting') : ''), true) }
@@ -222,12 +235,12 @@ function symbol(p) { const id = p?.look ? p.id : 'plain'; if (!drawn.has(id)) { 
 const lookOf = o => { const p = guide(o); return p?.look ? p : o.sprite !== undefined ? Plants.match(['tomato', 'lettuce', 'cosmos'][o.sprite]) : null }
 const f1 = n => +n.toFixed(1)
 function foliage(o, st) {
-  const p = lookOf(o), id = symbol(p), across = o.w >= o.h, long = across ? o.w : o.h, short = across ? o.h : o.w, gap = long / o.n, r = Math.max(1.5, Math.min(gap * .56, short * .56, 50))
+  const p = lookOf(o), id = symbol(p), across = Core.across(o), rows = Core.rowsOf(o), per = Math.max(1, Math.ceil(o.n / rows)), gap = Core.longOf(o) / per, deep = Core.shortOf(o) / rows, r = Math.max(1.5, Math.min(gap * .56, deep * .56, 50))
   const away = st && ['before', 'done'].includes(st.is), grown = st?.size !== undefined ? .3 + .7 * st.size : 1
   let s = '<rect class="hit" x="' + -o.w / 2 + '" y="' + -o.h / 2 + '" width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + (st?.is === 'ripe' ? '#f0a03c66' : 'transparent') + '"' + (away ? ' stroke="#8d6f4b" stroke-dasharray="3 5" opacity=".5"' : '') + '/>'
   if (away) return s
   s += '<g style="color:' + o.color + '"' + (o.over && !st ? ' opacity=".28"' : '') + '>'
-  for (let j = 0; j < o.n; j++) { const d = f1((j - (o.n - 1) / 2) * gap); s += '<use href="#' + (r < 4.5 ? 'ps-' : 'pl-') + id + '" transform="translate(' + (across ? d + ' 0' : '0 ' + d) + ') rotate(' + j * 137 % 360 + ') scale(' + (r * grown / 10).toFixed(2) + ')"/>' }
+  for (let j = 0; j < o.n; j++) { const d = f1((j % per - (per - 1) / 2) * gap), e = f1((Math.floor(j / per) - (rows - 1) / 2) * deep); s += '<use href="#' + (r < 4.5 ? 'ps-' : 'pl-') + id + '" transform="translate(' + (across ? d + ' ' + e : e + ' ' + d) + ') rotate(' + j * 137 % 360 + ') scale(' + (r * grown / 10).toFixed(2) + ')"/>' }
   return s + '</g>'
 }
 const distance = o => o.pts.slice(1).reduce((s, [x, y], i) => s + Math.hypot(x - o.pts[i][0], y - o.pts[i][1]) / FT, 0)
@@ -255,7 +268,7 @@ function caption(o) {
   return s
 }
 const rank = o => o.kind === 'Path' ? 0 : isBed(o) ? 1 : isPlant(o) ? 3 : o.kind ? 4 : 2
-const describe = o => o.kind ? (o.name || extras[o.kind] || o.kind) : o.name + (isPlant(o) ? ', ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (by(o.parent) ? ' in ' + by(o.parent).name : '') : isBed(o) ? ', bed ' + feet(o.w) + ' by ' + feet(o.h) + ' feet' : '')
+const describe = o => o.kind ? (o.name || extras[o.kind] || o.kind) : o.name + (isPlant(o) ? ', ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (o.rows ? ' in ' + o.rows + ' rows' : '') + (by(o.parent) ? ' in ' + by(o.parent).name : '') : isBed(o) ? ', bed ' + feet(o.w) + ' by ' + feet(o.h) + ' feet' : '')
 /* Only touches the pieces that changed, so dragging stays smooth in a big garden. */
 function drawMap() {
   frameMap()
@@ -266,7 +279,7 @@ function drawMap() {
     keep.add(o.id)
     let n = nodes.get(o.id)
     if (!n) { n = { g: svgNode('g') }; n.g.dataset.id = o.id; n.g.setAttribute('tabindex', 0); n.g.setAttribute('role', 'button'); nodes.set(o.id, n) }
-    const mark = [o.w, o.h, o.n, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : '', view && isPlant(o) ? (v => v.is + (v.size === undefined ? '' : Math.round(v.size * 12)))(Core.stage(o, garden(), year, view)) : ''].join('|')
+    const mark = [o.w, o.h, o.n, o.rows, o.dir, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : '', view && isPlant(o) ? (v => v.is + (v.size === undefined ? '' : Math.round(v.size * 12)))(Core.stage(o, garden(), year, view)) : ''].join('|')
     if (n.mark !== mark) { n.mark = mark; n.g.innerHTML = sketch(o) }
     const move = o.pts ? '' : 'translate(' + f1(o.x) + ' ' + f1(o.y) + ')'; if (n.move !== move) { n.move = move; n.g.setAttribute('transform', move) }
     const say = describe(o); if (n.say !== say) { n.say = say; n.g.setAttribute('aria-label', say) }
@@ -335,7 +348,7 @@ function inspect() {
   else if (tool === 'Plant') plantTool(p)
   else if (tool === 'Move' && o) (isPlant(o) ? planter : thing)(p, o)
   else overview(p)
-  let tip = tool === 'Plant' ? into && by(into) ? 'Tap a plant to add a row to ' + by(into).name + '.' : crop ? placing === 'Row' ? 'Drag along a row, or tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick a plant from the list, or tap a bed to fill it.' : tool === 'Move' && o ? o.kind ? '' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
+  let tip = tool === 'Plant' ? into && by(into) ? 'Tap a plant to add a row to ' + by(into).name + '.' : crop ? placing === 'Row' ? 'Drag along a row, or drag out a box for several rows. Tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick a plant from the list, or tap a bed to fill it.' : tool === 'Move' && o ? o.kind ? '' : isPlant(o) ? 'Drag a corner: longer adds plants, deeper adds rows.' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
   $('#tip').textContent = tip
   p.dataset.tool = tool; p.scrollTop = scroll
   if (focus) { const i = $('[data-k="' + CSS.escape(focus) + '"]', p); i?.focus({ preventScroll: true }); if (i && caret !== false) i.setSelectionRange(caret, caret) }
@@ -439,13 +452,16 @@ function planter(p, o) {
   const warn = el('p', { className: 'note warn' }); p.append(warn)
   show(() => { const c = crowded(o), t = Core.rotation(g, year, o); warn.textContent = c ? c.text + (c.room ? '. This row has room for ' + c.room + '.' : '.') : t ? t.name + ' (' + t.family + ' family) grew in this bed in ' + t.year + '. Another bed would help avoid disease.' : ''; warn.hidden = !warn.textContent })
 
+  const wide = Core.across(o), room = (bed ? wide ? bed.h : bed.w : wide ? H() : W()) * 12 / FT, tight = Math.max(3, Plants.gapMin(gp) * .8 || 3), nowRows = Core.rowsOf(o)
+  slider(p, 'rows', 'Rows', { min: 1, max: clamp(Math.floor(room / tight), nowRows, 60), get: () => Core.rowsOf(o), set: v => giveRows(o, v), say: v => String(v) })
   if (o.space || o.n > 1) {
-    const long = () => Math.max(o.w, o.h), limit = bed ? o.w >= o.h ? bed.w : bed.h : o.w >= o.h ? W() : H(), gap = [Plants.gapMin(gp), Plants.gapMax(gp)], at = Math.round(Core.spaceOf(o))
-    slider(p, 'space', 'Spacing', { min: 1, max: Math.max(12, Math.round((gap[1] || 12) * 1.8), at), get: () => Math.round(Core.spaceOf(o)), set: v => { o.space = v; o.n = Core.fits(long(), v) }, say: v => v + ' in', band: gap[1] ? () => gap : null })
-    slider(p, 'len', 'Row length', { min: .5, max: Math.max(.5, limit / FT), step: .25, get: () => feet(long()), set: v => { const c = o.w >= o.h; reshape(o, o.x, o.y, c ? v * FT : o.w, c ? o.h : v * FT) }, say: v => v + ' ft' })
+    const long = () => Core.longOf(o), limit = bed ? wide ? bed.w : bed.h : wide ? W() : H(), gap = [Plants.gapMin(gp), Plants.gapMax(gp)], at = Math.round(Core.spaceOf(o))
+    slider(p, 'space', 'Between plants', { min: 1, max: Math.max(12, Math.round((gap[1] || 12) * 1.8), at), get: () => Math.round(Core.spaceOf(o)), set: v => { o.space = v; o.n = Core.fits(long(), v) * Core.rowsOf(o) }, say: v => v + ' in', band: gap[1] ? () => gap : null })
+    if (nowRows > 1) slider(p, 'apart', 'Between rows', { min: 1, max: Math.max(2, Math.floor(room / nowRows)), get: () => Math.round(Core.shortOf(o) * 12 / FT / Core.rowsOf(o)), set: v => giveRows(o, Core.rowsOf(o), v), say: v => v + ' in', band: gap[1] ? () => gap : null })
+    slider(p, 'len', 'Row length', { min: .5, max: Math.max(.5, limit / FT), step: .25, get: () => feet(long()), set: v => reshape(o, o.x, o.y, wide ? v * FT : o.w, wide ? o.h : v * FT), say: v => v + ' ft' })
   }
-  const count = el('input', { type: 'number', min: 1, max: 600, step: 1, ariaLabel: 'Plants' }); count.dataset.k = 'n'
-  count.onchange = () => { if (count.checkValidity() && count.value) change(() => { o.n = +count.value; if (o.space || o.n > 1) o.space = Core.lengthIn(o) / o.n }); else count.value = o.n }
+  const count = el('input', { type: 'number', min: 1, max: 6000, step: 1, ariaLabel: 'Plants' }); count.dataset.k = 'n'
+  count.onchange = () => { if (count.checkValidity() && count.value) change(() => { const v = +count.value; if (v < Core.rowsOf(o)) giveRows(o, v); else { const per = Math.round(v / Core.rowsOf(o)); o.n = per * Core.rowsOf(o); if (o.space || per > 1) o.space = Core.longOf(o) * 12 / FT / per } }); else count.value = o.n }
   const row = el('div', { className: 'when' }, el('span', { textContent: 'Plants' }), count); p.append(row); show(() => { count.value = o.n })
   if (Looks.flowery(look) || !look) { const c = el('input', { type: 'color', value: o.color, ariaLabel: 'Color', oninput: () => live(() => { o.color = c.value }), onchange: commit }); row.append(c) }
 
@@ -572,27 +588,30 @@ function moveTo(e) {
   drag.moved = true
   if (!drag.changed) { snapshot(); drag.changed = true }
   if (t === 'Bed' || handle) {
-    if (orig) { Object.assign(o, structuredClone(orig)); for (const k of drag.kids) Object.assign(by(k.id), structuredClone(k)) }
+    if (orig) { restore(o, orig); for (const k of drag.kids) restore(by(k.id), k) }
     const [u, v] = handle ? handle.split(',').map(Number) : [1, 1], ax = handle ? orig.x - u * orig.w / 2 : snap(drag.x), ay = handle ? orig.y - v * orig.h / 2 : snap(drag.y)
     x = clamp(snap(x), 0, W()); y = clamp(snap(y), 0, H())
     const w = clamp(Math.abs(x - ax), 5, W()), h = clamp(Math.abs(y - ay), 5, H())
     reshape(o, ax + (x < ax ? -1 : 1) * w / 2, ay + (y < ay ? -1 : 1) * h / 2, w, h)
   } else if (t === 'Plant') {
     if (b) { x = clamp(x, b.x - b.w / 2, b.x + b.w / 2); y = clamp(y, b.y - b.h / 2, b.y + b.h / 2) }
-    const across = Math.abs(dx) >= Math.abs(dy), len = Math.max(5, Math.abs(across ? x - drag.x : y - drag.y)), th = thick(crop)
-    Object.assign(o, across ? { x: (x + drag.x) / 2, y: drag.y, w: len, h: th } : { x: drag.x, y: (y + drag.y) / 2, w: th, h: len }); bound(o); o.n = Core.fits(len, spacing)
+    const u = Math.abs(dx), v = Math.abs(dy), wide = u >= v, th = thick(crop), row = Math.max(th, (Plants.gapMin(crop) || 0) * FT / 12), len = Math.max(5, wide ? u : v), rows = clamp(Math.floor((wide ? v : u) / row + .25), 1, 60), side = rows > 1 ? rows * row : th, ex = wide ? len : side, ey = wide ? side : len
+    const mid = (a, d, size, on) => on ? a + Math.sign(d || 1) * size / 2 : a
+    Object.assign(o, { x: mid(drag.x, dx, ex, wide || rows > 1), y: mid(drag.y, dy, ey, !wide || rows > 1), w: ex, h: ey, dir: wide ? 'x' : 'y' }); Core.setRows(o, rows); if (rows > 1) o.apart = row * 12 / FT; else delete o.apart
+    bound(o); o.n = Core.fits(Core.longOf(o), spacing) * rows
   } else if (t === 'Move') {
     if (o.pts) o.pts = orig.pts.map(([u, v]) => [u + dx, v + dy])
     else {
-      Object.assign(o, structuredClone(orig)); for (const k of drag.kids) Object.assign(by(k.id), structuredClone(k))
+      restore(o, orig); for (const k of drag.kids) restore(by(k.id), k)
       if (isPlant(o)) { const to = under(orig.x + dx, orig.y + dy); if (to) o.parent = to.id; else delete o.parent }
       if (o.kind) { o.x = orig.x + dx; o.y = orig.y + dy; bound(o) } else reshape(o, orig.x + dx, orig.y + dy, o.w, o.h)
     }
   } else if (t === 'Measure') o.pts[1] = [x, y]
   else if (Math.hypot(x - o.pts.at(-1)[0], y - o.pts.at(-1)[1]) >= 3) o.pts.push([x, y])
   if (t === 'Move' && !handle) selected = o.id
+  if (t === 'Move') refresh()
   drawMap()
-  if (!o.kind) $('#tip').textContent = feet(o.w) + ' × ' + feet(o.h) + ' ft' + (isPlant(o) ? ' · ' + o.n + (o.n > 1 ? ' plants' : ' plant') : '')
+  if (!o.kind) $('#tip').textContent = feet(o.w) + ' × ' + feet(o.h) + ' ft' + (isPlant(o) ? ' · ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (o.rows ? ' in ' + o.rows + ' rows' : '') : '')
 }
 map.onpointerup = e => {
   if (!drag || e.pointerId !== drag.pid) return
