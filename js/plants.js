@@ -16,6 +16,8 @@ const sources = {
   cut: ['UC Master Gardeners · Cut flowers', 'https://ucanr.edu/media/272286'],
   snap: ['UMass Extension · Cut flowers', 'https://www.umass.edu/agriculture-food-environment/greenhouse-floriculture/fact-sheets/field-grown-annuals-for-cut-flowers'],
   bulb: ['Cornell Extension · Spring bulbs', 'https://s3.amazonaws.com/assets.cce.cornell.edu/attachments/75407/The_Culture_Of_Spring_Flowering_Bulbs.pdf'],
+  sprout: ['Oregon State Extension · Days to sprout', 'https://extension.oregonstate.edu/catalog/soil-temperature-conditions-vegetable-seed-germination'],
+  roots: ['UC Master Gardeners · Watering by root depth', 'https://ucanr.edu/node/163980'],
   greens: ['High Mowing · Time to sow', 'https://www.highmowingseeds.com/blog/time-to-sow-a-gardeners-guide'],
   nourse: ['Nourse Farms · Plant spacing', 'https://www.noursefarms.com/blogs/news/plants-need-personal-space-too']
 }
@@ -121,7 +123,18 @@ tree('tree', 'Peach', '168–240', 'peach', 'peach tree nectarine apricot peache
 tree('tree', 'Plum', '168–240', 'plum', 'plum tree plums')
 tree('orchard', 'Cherry', '96–180', 'cherry', 'cherry tree cherries')
 tree(null, 'Fig', '120–180', 'fig', 'fig tree figs')
-for (const p of all) { p.id = p.name.toLowerCase().replace(/[^a-z]+/g, '-'); if (p.src === null) delete p.src }
+/* Days from sowing to a visible sprout, at ordinary spring soil or indoor temperatures. */
+const germ = { tomato: 6, lettuce: 4, carrot: 10, cucumber: 6, pepper: 8, 'bush-bean': 11, 'pole-bean': 11, 'lima-bean': 17, beet: 8, broccoli: 5, cabbage: 5, cantaloupe: 6, cauliflower: 5, collard: 5, corn: 7, eggplant: 8, kale: 5, 'mustard-greens': 5, okra: 13, onion: 6, 'garden-pea': 9, 'southern-pea': 9, radish: 5, spinach: 7, 'bush-squash': 7, 'winter-squash': 7, turnip: 4, watermelon: 8, 'swiss-chard': 7, leek: 8, celery: 10, kohlrabi: 5, 'brussels-sprouts': 5, pumpkin: 7, arugula: 5, 'bok-choy': 5,
+  basil: 7, dill: 14, parsley: 21, chives: 10, cilantro: 8, mint: 12, oregano: 10, rosemary: 21, sage: 14, thyme: 17, lavender: 18, borage: 8, 'anise-hyssop': 10, sunflower: 8, snapdragon: 12, 'sweet-pea': 14, coneflower: 15, 'black-eyed-susan': 14 }
+/* Rough days to first picking or bloom, where the guides give none. */
+const rough = { basil: '30–40', dill: '45–55', parsley: '40–50', cilantro: '45–55', borage: '50–60', zinnia: '60–70', cosmos: '55–65', calendula: '50–60', marigold: '50–60', nasturtium: '50–60', petunia: '20–30', 'annual-phlox': '55–65', 'sweet-alyssum': '45–55', 'bachelor-s-button': '65–75', cockscomb: '50–60', ageratum: '35–45', 'baby-s-breath': '45–55', dahlia: '75–90', snapdragon: '55–75', 'sweet-pea': '75–90' }
+/* Root depth decides how long a plant can go between deep waterings in loam. */
+const thirst = { 5: 'lettuce broccoli cabbage cauliflower celery corn onion irish-potato radish spinach garlic leek kohlrabi arugula bok-choy strawberry kale collard mustard-greens basil parsley cilantro chives mint', 7: 'tomato cantaloupe watermelon pumpkin winter-squash asparagus sweet-potato grape apple pear peach plum cherry fig blackberry peony', 12: 'lavender rosemary sage thyme oregano' }
+/* These keep giving until frost, so they hold their spot in the bed. */
+const long = new Set('tomato cucumber pepper pole-bean eggplant okra bush-squash southern-pea swiss-chard kale collard basil parsley borage zinnia cosmos calendula marigold nasturtium petunia annual-phlox sweet-alyssum cockscomb ageratum dahlia snapdragon'.split(' '))
+for (const p of all) { p.id = p.name.toLowerCase().replace(/[^a-z]+/g, '-'); if (p.src === null) delete p.src
+  p.germ = germ[p.id] || p.sprout || 10; if (!p.days && rough[p.id]) { p.days = rough[p.id]; p.rough = 1 }
+  p.water = +Object.keys(thirst).find(d => thirst[d].split(' ').includes(p.id)) || 6; if (long.has(p.id)) p.long = 1 }
 
 const lower = v => String(v || '').toLowerCase().trim().replace(/[’‘]/g, "'")
 let custom = []

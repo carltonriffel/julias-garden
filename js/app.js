@@ -1,13 +1,13 @@
 /* The page itself: saving, drawing, and every button. Rules live in core.js, plant data in plants.js. */
 const $ = (s, p = document) => p.querySelector(s)
-const { FT, WIDTH, HEIGHT, clamp, uid, isBed, isPlant, isTree, grows, guide, pretty } = Core
+const { FT, clamp, uid, isBed, isPlant, isTree, grows, guide, pretty } = Core
 const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const today = () => Core.key(new Date())
 const map = $('#map'), dlg = $('dialog'), form = $('dialog form'), command = $('#cmd input')
 
 /* ---------- icons and small builders ---------- */
 const paths = {
-  'This week': 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 7v5l3 3', Garden: 'M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4', Calendar: 'M4 5h16v16H4zM4 10h16M8 2v5M16 2v5', Plants: 'M12 21v-7Q1 15 3 5Q13 6 12 14Q11 3 22 3Q22 13 12 14M6 21h12', Journal: 'M5 3h15v18H5zM9 3v18M12 8h5M12 12h5',
+  Schedule: 'M4 5h16v16H4zM4 10h16M8 2v5M16 2v5M8 14h5M11 17h5', Clock: 'M4 12a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 7v5l3 3', Garden: 'M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4', Calendar: 'M4 5h16v16H4zM4 10h16M8 2v5M16 2v5', Plants: 'M12 21v-7Q1 15 3 5Q13 6 12 14Q11 3 22 3Q22 13 12 14M6 21h12', Journal: 'M5 3h15v18H5zM9 3v18M12 8h5M12 12h5',
   Move: 'M12 2v20M2 12h20M8 6l4-4 4 4M8 18l4 4 4-4M6 8l-4 4 4 4M18 8l4 4-4 4', Bed: 'M3 4h18v16H3zM12 4v16M3 12h18', Path: 'M3 21C3 10 20 13 13 3M12 21C12 14 26 13 16 3', Water: 'M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2M8 15q0 3 3 3', Harvest: 'M2 10h20l-3 10H5zM6 10l5-7M18 10l-5-7M9 14v3M15 14v3', Erase: 'M3 14L15 2l7 7-11 12H9zM8 9l7 7M11 21h11', More: 'M5 12h.01M12 12h.01M19 12h.01',
   Undo: 'M4 10h10a6 6 0 0 1 0 12M10 4l-6 6 6 6', Redo: 'M20 10H10a6 6 0 0 0 0 12M14 4l6 6-6 6', Menu: 'M4 5h16M4 12h16M4 19h16'
 }
@@ -31,25 +31,35 @@ function toast(text, undoable) {
 }
 
 /* ---------- saving ---------- */
-const KEY = 'gardenbook:v2', OLD = 'gardenbook:v1', PREV = KEY + ':previous', DAMAGED = 'gardenbook:damaged', DEVICE = 'gardenbook:device'
+const KEY = 'gardenbook:v3', V2 = 'gardenbook:v2', OLD = 'gardenbook:v1', PREV = KEY + ':previous', DAMAGED = 'gardenbook:damaged', DEVICE = 'gardenbook:device'
 const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v); return true } catch { return false } } }
-let doc, saved, lastRaw = null, year, fresh = false, unsaved = false, pending, past = [], future = []
+let doc, saved, lastRaw = null, gid, year, fresh = false, unsaved = false, pending, past = [], future = []
 const planYear = () => new Date().getFullYear() + (new Date().getMonth() > 9 ? 1 : 0)
-const season = () => doc.seasons[year], items = () => season().items
+const garden = () => doc.gardens[gid], season = () => garden().seasons[year], items = () => season().items
+const W = () => garden().settings.w * FT, H = () => garden().settings.h * FT, U = () => clamp(Math.max(W() / 1000, H() / 480), .25, 4)
+const order = () => Object.entries(doc.gardens).sort((a, b) => a[1].settings.made - b[1].settings.made || (a[0] < b[0] ? -1 : 1)), years = () => Object.keys(garden().seasons).sort()
+const plan = o => Core.plan(o, garden(), year), crowded = o => Core.crowding(o, items(), garden(), year)
+/* Lands on a garden and year that exist, after anything that could have removed them. */
+function settle(g = gid, y = year) {
+  if (!doc.gardens[g]) g = order()[0]?.[0]
+  if (!g) { g = 'home'; doc.gardens.home = Core.newGarden('Home garden') }
+  gid = g; const list = years(); if (!list.length) { garden().seasons[planYear()] = Core.newSeason(); list.push(String(planYear())) }
+  year = list.includes(String(y)) ? String(y) : list.at(-1); if (!by(selected)) selected = null
+}
 const by = id => items().find(o => o.id === id)
 const read = raw => { try { return Core.clean(JSON.parse(raw)) } catch { return null } }
 function make(k, x, y, w, h, name, more) { return { id: uid(), t: 0, k, x, y, w, h, name, ...more } }
 function example() {
-  const d = Core.blank(), beds = [make(6, 350, 133, 180, 110, 'Kitchen herbs'), make(6, 622, 133, 180, 110, 'Cut flowers'), make(6, 350, 347, 180, 110, 'Salad greens'), make(6, 622, 347, 180, 80, 'New bed')]
+  const d = Core.blank(), g = d.gardens.home = Core.newGarden('Home garden', { made: 0 }), beds = [make(6, 350, 133, 180, 110, 'Kitchen herbs'), make(6, 622, 133, 180, 110, 'Cut flowers'), make(6, 350, 347, 180, 110, 'Salad greens'), make(6, 622, 347, 180, 80, 'New bed')]
   const row = (b, y, name) => { const p = Plants.match(name), space = Plants.gapMax(p); return make(6, b.x, b.y + y, b.w, 34, name, { plant: true, parent: b.id, space, n: Core.fits(b.w, space), color: Looks.color(p) }) }
-  d.seasons[planYear()] = { logs: [], gone: {}, items: [
+  g.seasons[planYear()] = { logs: [], gone: {}, items: [
     { id: uid(), t: 0, kind: 'Path', pts: [[487, 478], [482, 445], [487, 378], [486, 300], [488, 240], [483, 150], [483, 71]] }, { id: uid(), t: 0, kind: 'Path', pts: [[158, 242], [280, 241], [491, 242], [712, 242], [857, 216]] },
     make(3, 136, 122, 186, 183, 'Apple'), make(5, 134, 363, 188, 146, 'English roses'), make(4, 853, 123, 183, 186, 'Greenhouse'), make(3, 861, 358, 161, 160, 'Pear'), ...beds,
     row(beds[0], -27, 'Dill'), row(beds[0], 27, 'Parsley'), row(beds[1], -27, 'Cosmos'), row(beds[1], 27, 'Lavender'), row(beds[2], -27, 'Lettuce'), row(beds[2], 27, 'Kale')] }
   return d
 }
 function load() {
-  const raw = store.get(KEY), old = store.get(OLD)
+  const now = store.get(KEY), raw = now || store.get(V2), old = store.get(OLD)
   let got = raw && read(raw), trouble
   if (raw && (!got || got.lost)) { trouble = store.set(DAMAGED, raw) ? 'kept' : 'lost' }
   if (raw && !got) { got = read(store.get(PREV)); trouble = got ? 'restored' : 'empty'; if (!store.get(DAMAGED)) trouble = 'stop' }
@@ -58,13 +68,11 @@ function load() {
     if (!got || got.lost) { store.set(DAMAGED, old); trouble = got ? 'kept' : 'empty' }
   }
   if (got) doc = got.doc; else { doc = example(); fresh = !raw && !old }
-  lastRaw = raw
+  lastRaw = now
   if (raw && got && !trouble) store.set(PREV, raw)
   Plants.setCustom(doc.custom); saved = structuredClone(doc)
   let device = {}; try { device = JSON.parse(store.get(DEVICE)) || {} } catch {}
-  const years = Object.keys(doc.seasons).sort()
-  if (!years.length) { doc.seasons[planYear()] = { items: [], logs: [], gone: {} }; years.push(String(planYear())) }
-  year = years.includes(String(device.year)) ? String(device.year) : years.at(-1)
+  settle(device.garden, device.year)
   if (trouble) notice({
     kept: 'Part of your saved garden couldn’t be read, so those entries were left out. The full original is kept.',
     restored: 'Your last save couldn’t be read, so this is the copy from the time before. The unreadable save is kept.',
@@ -73,7 +81,7 @@ function load() {
     stop: 'Your saved garden couldn’t be read and this browser is out of space to keep the original. Download it before changing anything.'
   }[trouble], [['Download the original', () => download('garden-original.json', store.get(DAMAGED) || raw || old)], ['Restore a backup', importFile]])
 }
-function remember(y) { store.set(DEVICE, JSON.stringify({ year: y })) }
+function remember() { store.set(DEVICE, JSON.stringify({ garden: gid, year })) }
 function persist() {
   const other = store.get(KEY)
   if (other && other !== lastRaw) { const got = read(other); if (got) { doc = Core.merge(doc, got.doc); past = []; future = [] } }
@@ -91,15 +99,14 @@ function adopt(theirs) {
   const next = Core.merge(doc, theirs)
   if (Core.same(next, doc)) return
   doc = next; past = []; future = []
-  if (!doc.seasons[year]) year = Object.keys(doc.seasons).sort().at(-1)
-  persist(); render()
+  settle(); persist(); render()
 }
-const busy = () => !!drag || dlg.open || document.activeElement?.matches('#ins input, #page input, #page select')
+const busy = () => !!drag || live.on || dlg.open || document.activeElement?.matches('#ins :is(input:not([type=range]), textarea)')
 addEventListener('storage', e => { if (e.key !== KEY || !e.newValue || e.newValue === lastRaw) return; const got = read(e.newValue); if (!got) return; if (busy()) pending = pending ? Core.merge(pending, got.doc) : got.doc; else adopt(got.doc) })
 setInterval(() => { if (pending && !busy()) { const p = pending; pending = null; adopt(p) } }, 1000)
 function snapshot() { past.push(structuredClone(doc)); if (past.length > 50) past.shift(); future = [] }
 function change(fn) { snapshot(); const r = fn(); save(); return r }
-function step(a, b) { if (!a.length) return; b.push(structuredClone(doc)); doc = a.pop(); if (!doc.seasons[year]) year = Object.keys(doc.seasons).sort().at(-1); if (!by(selected)) selected = null; save() }
+function step(a, b) { if (!a.length) return; b.push(structuredClone(doc)); doc = a.pop(); settle(); save() }
 function status() {
   const s = $('#status'), y = Sync.state()
   s.textContent = unsaved ? 'Not saved' : Sync.on() ? y.text || 'Sync on' : fresh ? 'Example garden' : 'Saved here'
@@ -119,21 +126,20 @@ const exportFile = () => download('julias-garden-' + today() + '.json', JSON.str
 function importFile() {
   const f = el('input', { type: 'file', accept: '.json,application/json' })
   f.onchange = async () => {
-    let got; try { const d = JSON.parse(await f.files[0].text()); got = d.v === 2 ? Core.clean(d) : Core.fromV1(d, today(), planYear()) } catch {}
+    let got; try { const d = JSON.parse(await f.files[0].text()); got = d.v ? Core.clean(d) : Core.fromV1(d, today(), planYear()) } catch {}
     if (!got) return toast('That file isn’t a garden backup, so nothing changed.')
-    if (confirm('Replace the garden on this page with the backup?' + (got.lost ? ' ' + got.lost + ' entries in it can’t be read and will be left out.' : '') + ' You can undo this before you leave.')) { snapshot(); doc = got.doc; year = Object.keys(doc.seasons).sort().at(-1) || String(planYear()); doc.seasons[year] ??= { items: [], logs: [], gone: {} }; selected = null; dlg.close(); $('#notice').hidden = true; save() }
+    if (confirm('Replace all your gardens with the ones in this backup?' + (got.lost ? ' ' + got.lost + ' entries in it can’t be read and will be left out.' : '') + ' You can undo this before you leave.')) { snapshot(); doc = got.doc; settle(); dlg.close(); $('#notice').hidden = true; save() }
   }
   f.click()
 }
 
 /* ---------- pages ---------- */
-const pages = { 'This week': '#cfd9a8', Garden: '#bdd0ae', Calendar: '#eacfa2', Plants: '#ebc1b6', Journal: '#d5c7dd' }
-let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, zoom = 1, crop = null, spacing = 12, ink = '#829250', placing = 'Row', decor = 'Apple', listView = false, month = new Date()
-month.setDate(1)
+const pages = { Garden: '#bdd0ae', Schedule: '#eacfa2', Plants: '#ebc1b6', Journal: '#d5c7dd' }
+let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, zoom = 1, crop = null, spacing = 12, ink = '#829250', placing = 'Row', decor = 'Apple', view = null, sched = 'Timeline', month
 const sel = () => by(selected)
 function go(p) { page = p; shell(); scrollTo(0, 0) }
 function setTool(t) { tool = t; page = 'Garden'; shell() }
-const tools = ['Move', 'Bed', 'Plant', 'Tree', 'Path', 'Water', 'Harvest', 'Erase', 'More'], extras = { Label: 'Label', Pencil: 'Pencil', Line: 'Drip line', Measure: 'Measure' }
+const tools = ['Move', 'Bed', 'Plant', 'Tree', 'Path', 'More'], extras = { Label: 'Label', Measure: 'Measure', Pencil: 'Pencil', Line: 'Drip line', Erase: 'Erase', Water: 'Log water', Harvest: 'Log harvest' }
 const active = () => tool === 'More' ? extra : tool
 function shell() {
   const nav = $('nav'), foot = $('footer'); nav.replaceChildren(); foot.replaceChildren()
@@ -143,15 +149,26 @@ function shell() {
   render()
 }
 function render() {
-  const s = $('#season'), years = Object.keys(doc.seasons).sort(), next = +years.at(-1) + 1
-  s.replaceChildren(...years.map(y => new Option(y, y)), new Option('Start ' + next + '…', 'new')); s.value = year
+  const s = $('#season'), g = $('#which'), list = years()
+  g.replaceChildren(...order().map(([id, a]) => new Option(a.settings.name, id)), new Option('＋ New garden…', 'new')); g.value = gid
+  s.replaceChildren(...list.map(y => new Option(y, y)), new Option('Start ' + (+list.at(-1) + 1) + '…', 'new')); s.value = year
   $('#undo').disabled = !past.length; $('#redo').disabled = !future.length
-  if (page === 'Garden') { inspect(); drawMap(); bedCards() } else if (page !== 'Plants') ({ 'This week': weekPage, Calendar: calendarPage, Journal: journalPage })[page]()
+  document.documentElement.style.setProperty('--ar', W() / (H() + 30 * U())); document.documentElement.style.setProperty('--u', U())
+  if (page === 'Garden') { inspect(); drawMap(); season_() } else if (page !== 'Plants') ({ Schedule: schedulePage, Journal: journalPage })[page]()
 }
-$('#season').onchange = e => { if (e.target.value === 'new') { e.target.value = year; newSeason() } else { year = e.target.value; selected = null; remember(year); render() } }
-function newSeason() {
-  const next = String(+Object.keys(doc.seasons).sort().at(-1) + 1)
-  modal('Start ' + next, '<p>This copies your beds, paths, trees and perennials from ' + year + ' into a clean page for ' + next + '. ' + year + ' stays just as it is, and you can switch back any time.</p>', () => { Core.nextSeason(doc, year, next); year = next; selected = null; remember(year); toast('Welcome to ' + next + '. Beds and perennials are in place.') }, 'Start ' + next)
+$('#season').onchange = e => { if (e.target.value === 'new') { e.target.value = year; startSeason() } else { year = e.target.value; month = null; selected = null; remember(); render() } }
+function visit(id) { gid = id; settle(id); selected = null; view = null; month = null; zoom = 1; map.style.setProperty('--z', 1); remember(); if (page === 'Plants') shell(); else render() }
+$('#which').onchange = e => { if (e.target.value === 'new') { e.target.value = gid; addGarden() } else visit(e.target.value) }
+function addGarden() {
+  const s = garden().settings
+  modal('New garden', field('Name', 'name', '', 'text', 'required maxlength="45" placeholder="Front yard, patio, Mom’s…"') + '<div class="pair">' + number('Width in feet', 'w', 20, 200, 4) + number('Depth in feet', 'h', 12, 200, 4) + '</div>' + (s.lastFrost || s.firstFrost ? '<label class="check"><input type="checkbox" name="near" checked> Same frost dates as ' + esc(s.name) + '</label>' : ''), d => {
+    const id = uid(), g = Core.newGarden(d.name.trim() || 'New garden', { w: +d.w, h: +d.h }); if (d.near) for (const k of ['lastFrost', 'firstFrost']) if (s[k]) g.settings[k] = s[k]
+    g.seasons[planYear()] = Core.newSeason(); doc.gardens[id] = g; page = 'Garden'; tool = 'Bed'; gid = id; year = String(planYear()); selected = null; view = null; remember(); setTimeout(shell)
+  }, 'Create')
+}
+function startSeason() {
+  const next = String(+years().at(-1) + 1), from = year
+  modal('Start ' + next, '<p>Beds, paths, trees and perennials carry over. ' + from + ' stays as it is, and you can switch back any time.</p><label class="check"><input type="checkbox" name="keep"> Bring this year’s plantings too, as a starting plan</label>', d => { Core.nextSeason(garden(), from, next, !!d.keep); year = next; month = null; selected = null; remember(); toast('Welcome to ' + next + '.') }, 'Start ' + next)
 }
 const span = $('#tools')
 iconButton(span, 'Undo', () => step(past, future), false, false).id = 'undo'; iconButton(span, 'Redo', () => step(future, past), false, false).id = 'redo'; iconButton(span, 'Menu', menu, false, false)
@@ -160,7 +177,7 @@ iconButton(span, 'Undo', () => step(past, future), false, false).id = 'undo'; ic
 function bound(o) {
   const b = by(o.parent)
   if (b) { o.w = Math.min(o.w, b.w); o.h = Math.min(o.h, b.h); o.x = clamp(o.x, b.x - (b.w - o.w) / 2, b.x + (b.w - o.w) / 2); o.y = clamp(o.y, b.y - (b.h - o.h) / 2, b.y + (b.h - o.h) / 2) }
-  else { const w = o.w || 70, h = o.h || 20; o.x = clamp(o.x, w / 2, WIDTH - w / 2); o.y = clamp(o.y, h / 2, HEIGHT - h / 2) }
+  else { if (o.w) { o.w = Math.min(o.w, W()); o.h = Math.min(o.h, H()) } const w = o.w || 0, h = o.h || 0; o.x = clamp(o.x, w / 2, W() - w / 2); o.y = clamp(o.y, h / 2, H() - h / 2) }
 }
 const inside = b => items().filter(o => isPlant(o) && o.parent === b.id)
 function reshape(o, x, y, w, h) {
@@ -190,16 +207,27 @@ const thick = p => clamp((Plants.gapMax(p) || 12) / 12 * FT * .7, 14, 40), wide 
 
 /* ---------- drawing ---------- */
 const nodes = new Map(), svgNode = t => document.createElementNS('http://www.w3.org/2000/svg', t)
-map.innerHTML = '<defs><filter id="rough" x="-60" y="-60" width="1120" height="630" filterUnits="userSpaceOnUse"><feTurbulence baseFrequency=".08" numOctaves="3" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="15"/></filter><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#827d573d"/></pattern></defs><rect id="gridRect" width="1000" height="480" fill="url(#grid)"/><path d="M26 484v8h100v-8" fill="none" stroke="#77795a"/><text x="150" y="498">5 ft</text><text x="963" y="38">N</text><path d="M963 45l-8 26 8-6 8 6z" fill="#657358"/><g id="things"></g><g id="over"></g>'
+map.innerHTML = '<defs><filter id="rough" filterUnits="userSpaceOnUse"><feTurbulence baseFrequency=".08" numOctaves="3" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="15"/></filter><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#827d573d"/></pattern></defs><rect id="gridRect" fill="url(#grid)"/><g id="frame"></g><g id="things"></g><g id="over"></g>'
+let framed
+function frameMap() {
+  const w = W(), h = H(), u = U(), k = w + 'x' + h; if (k === framed) return; framed = k
+  map.setAttribute('viewBox', '0 0 ' + w + ' ' + (h + 30 * u)); const set = (e, o) => { for (const a in o) e.setAttribute(a, o[a]) }
+  set($('#rough', map), { x: -60, y: -60, width: w + 120, height: h + 120 }); set($('#gridRect', map), { width: w, height: h })
+  const bar = w < 16 * FT ? 1 : w > 110 * FT ? 20 : 5
+  $('#frame', map).innerHTML = '<path d="M' + 26 * u + ' ' + (h + 4 * u) + 'v' + 8 * u + 'h' + bar * FT + 'v' + -8 * u + '" fill="none" stroke="#77795a" stroke-width="' + u + '"/><text x="' + (26 * u + bar * FT + 24 * u) + '" y="' + (h + 18 * u) + '">' + bar + ' ft</text><g transform="translate(' + (w - 37 * u) + ' 0) scale(' + u + ')"><text style="font-size:21px;stroke-width:4" y="38">N</text><path d="M0 45l-8 26 8-6 8 6z" fill="#657358"/></g>'
+}
 const things = $('#things', map), over = $('#over', map)
 const drawn = new Set()
 function symbol(p) { const id = p?.look ? p.id : 'plain'; if (!drawn.has(id)) { drawn.add(id); const g = svgNode('g'); g.innerHTML = Looks.symbols(p?.look ? [p] : []); $('#defs defs').append(...[...g.children].filter(c => !$('#' + CSS.escape(c.id)))) } return id }
 const lookOf = o => { const p = guide(o); return p?.look ? p : o.sprite !== undefined ? Plants.match(['tomato', 'lettuce', 'cosmos'][o.sprite]) : null }
 const f1 = n => +n.toFixed(1)
-function foliage(o) {
+function foliage(o, st) {
   const p = lookOf(o), id = symbol(p), across = o.w >= o.h, long = across ? o.w : o.h, short = across ? o.h : o.w, gap = long / o.n, r = Math.max(1.5, Math.min(gap * .56, short * .56, 50))
-  let s = '<rect class="hit" x="' + -o.w / 2 + '" y="' + -o.h / 2 + '" width="' + o.w + '" height="' + o.h + '" fill="transparent"/><g style="color:' + o.color + '"' + (o.over ? ' opacity=".28"' : o.planted ? '' : ' opacity=".82"') + '>'
-  for (let j = 0; j < o.n; j++) { const d = f1((j - (o.n - 1) / 2) * gap); s += '<use href="#' + (r < 4.5 ? 'ps-' : 'pl-') + id + '" transform="translate(' + (across ? d + ' 0' : '0 ' + d) + ') rotate(' + j * 137 % 360 + ') scale(' + (r / 10).toFixed(2) + ')"/>' }
+  const away = st && ['before', 'done'].includes(st.is), grown = st?.size !== undefined ? .3 + .7 * st.size : 1
+  let s = '<rect class="hit" x="' + -o.w / 2 + '" y="' + -o.h / 2 + '" width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + (st?.is === 'ripe' ? '#f0a03c66' : 'transparent') + '"' + (away ? ' stroke="#8d6f4b" stroke-dasharray="3 5" opacity=".5"' : '') + '/>'
+  if (away) return s
+  s += '<g style="color:' + o.color + '"' + (o.over && !st ? ' opacity=".28"' : '') + '>'
+  for (let j = 0; j < o.n; j++) { const d = f1((j - (o.n - 1) / 2) * gap); s += '<use href="#' + (r < 4.5 ? 'ps-' : 'pl-') + id + '" transform="translate(' + (across ? d + ' 0' : '0 ' + d) + ') rotate(' + j * 137 % 360 + ') scale(' + (r * grown / 10).toFixed(2) + ')"/>' }
   return s + '</g>'
 }
 const distance = o => o.pts.slice(1).reduce((s, [x, y], i) => s + Math.hypot(x - o.pts[i][0], y - o.pts[i][1]) / FT, 0)
@@ -214,22 +242,23 @@ function sketch(o) {
     return '<polyline class="hit" points="' + o.pts.join(' ') + '" stroke="' + color + '" stroke-width="' + size + '" fill="none" stroke-linecap="round" stroke-linejoin="round" ' + (kind === 'Path' ? 'opacity=".57" filter="url(#rough)"' : kind === 'Measure' ? 'stroke-dasharray="6 3"' : '') + '/>' + (kind === 'Pencil' ? '<polyline points="' + o.pts.join(' ') + '" stroke="transparent" stroke-width="16" fill="none"/>' : '') + (['Line', 'Measure'].includes(kind) ? text(...o.pts.at(-1), distance(o).toFixed(1) + ' ft') : '')
   }
   if (kind === 'Label') return text(0, 0, o.name)
-  if (isPlant(o)) return foliage(o)
+  if (isPlant(o)) return foliage(o, view && Core.stage(o, garden(), year, view))
   if (!isBed(o)) { const art = k === 4 ? 'greenhouse' : k === 5 ? 'roses' : guide(o)?.tree || 'tree'; return '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" fill="transparent"/><image href="art/' + art + '.webp" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" preserveAspectRatio="none"/>' }
-  const last = watering() && Core.lastWater(o, season()), wet = last && Core.between(last, today()) < (doc.settings.waterDays || 3)
+  const last = watering() && Core.lastWater(o, season()), wet = last && Core.between(last, today()) < 3
   return '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" rx="4" fill="#e6cfaa" stroke="#967552" stroke-width="4"/><rect x="' + (3 - w / 2) + '" y="' + (3 - h / 2) + '" width="' + Math.max(0, w - 6) + '" height="' + Math.max(0, h - 6) + '" fill="' + (wet ? '#a9b7b0' : '#d6b589') + '" stroke="#fff1cf" stroke-width="2"/>'
 }
 function caption(o) {
   if (o.kind || isPlant(o) && selected !== o.id) return ''
-  const y = o.h / 2 + 21, warn = !drag && (isBed(o) ? Core.crowding(o, items()) : 0), last = watering() && !isPlant(o) && Core.lastWater(o, season())
+  const u = U(), y = o.h / 2 + 21 * u, warn = !drag && !live.on && isBed(o) && crowded(o), last = watering() && !isPlant(o) && Core.lastWater(o, season())
   let s = text(0, y, o.name + (sizing() && isBed(o) ? ' · ' + feet(o.w) + ' × ' + feet(o.h) + ' ft' : ''))
-  if (last) s += text(0, y + 18, 'watered ' + ago(last), 'sub'); else if (warn) s += text(0, y + 18, 'too full', 'warn')
+  if (last) s += text(0, y + 18 * u, 'watered ' + ago(last), 'sub'); else if (warn) s += text(0, y + 18 * u, 'too full', 'warn')
   return s
 }
 const rank = o => o.kind === 'Path' ? 0 : isBed(o) ? 1 : isPlant(o) ? 3 : o.kind ? 4 : 2
 const describe = o => o.kind ? (o.name || extras[o.kind] || o.kind) : o.name + (isPlant(o) ? ', ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (by(o.parent) ? ' in ' + by(o.parent).name : '') : isBed(o) ? ', bed ' + feet(o.w) + ' by ' + feet(o.h) + ' feet' : '')
 /* Only touches the pieces that changed, so dragging stays smooth in a big garden. */
 function drawMap() {
+  frameMap()
   const list = items().filter(o => !(o.kind === 'Line' && !watering() && active() !== 'Line' && selected !== o.id) && !(o.kind === 'Measure' && active() !== 'Measure' && selected !== o.id)).sort((a, b) => rank(a) - rank(b)), keep = new Set()
   const focused = document.activeElement?.dataset?.id
   let labels = '', at = things.firstChild
@@ -237,7 +266,7 @@ function drawMap() {
     keep.add(o.id)
     let n = nodes.get(o.id)
     if (!n) { n = { g: svgNode('g') }; n.g.dataset.id = o.id; n.g.setAttribute('tabindex', 0); n.g.setAttribute('role', 'button'); nodes.set(o.id, n) }
-    const mark = [o.w, o.h, o.n, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : ''].join('|')
+    const mark = [o.w, o.h, o.n, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : '', view && isPlant(o) ? (v => v.is + (v.size === undefined ? '' : Math.round(v.size * 12)))(Core.stage(o, garden(), year, view)) : ''].join('|')
     if (n.mark !== mark) { n.mark = mark; n.g.innerHTML = sketch(o) }
     const move = o.pts ? '' : 'translate(' + f1(o.x) + ' ' + f1(o.y) + ')'; if (n.move !== move) { n.move = move; n.g.setAttribute('transform', move) }
     const say = describe(o); if (n.say !== say) { n.say = say; n.g.setAttribute('aria-label', say) }
@@ -252,63 +281,178 @@ function drawMap() {
 }
 function handles(o) {
   if (!o || o.kind || active() !== 'Move') return ''
-  let s = '<rect x="' + (o.x - o.w / 2) + '" y="' + (o.y - o.h / 2) + '" width="' + o.w + '" height="' + o.h + '" fill="none" stroke="#345a49" stroke-width="2" stroke-dasharray="5 3" pointer-events="none"/>'
-  for (const u of [-1, 1]) for (const v of [-1, 1]) { const at = 'cx="' + (o.x + u * o.w / 2) + '" cy="' + (o.y + v * o.h / 2) + '"'; s += '<g data-h="' + u + ',' + v + '" style="cursor:' + (u === v ? 'nwse' : 'nesw') + '-resize;touch-action:none"><circle ' + at + ' r="13" fill="transparent"/><circle ' + at + ' r="7" fill="#fffdf1" stroke="#345a49" stroke-width="2"/></g>' }
+  const q = U(); let s = '<rect x="' + (o.x - o.w / 2) + '" y="' + (o.y - o.h / 2) + '" width="' + o.w + '" height="' + o.h + '" fill="none" stroke="#345a49" stroke-width="' + 2 * q + '" stroke-dasharray="' + 5 * q + ' ' + 3 * q + '" pointer-events="none"/>'
+  for (const u of [-1, 1]) for (const v of [-1, 1]) { const at = 'cx="' + (o.x + u * o.w / 2) + '" cy="' + (o.y + v * o.h / 2) + '"'; s += '<g data-h="' + u + ',' + v + '" style="cursor:' + (u === v ? 'nwse' : 'nesw') + '-resize;touch-action:none"><circle ' + at + ' r="' + 13 * q + '" fill="transparent"/><circle ' + at + ' r="' + 7 * q + '" fill="#fffdf1" stroke="#345a49" stroke-width="' + 2 * q + '"/></g>' }
   return s
 }
 
-/* ---------- the strip above the map ---------- */
-const hints = { Move: 'Tap a bed to select it, then tap a planting inside it. Drag to move.', Bed: 'Drag corner to corner to draw a bed, or tap for an 8 × 4 ft one. 1 square = 1 ft.', Path: 'Trace a path.', Water: 'Tap a bed to log watering today. It counts for everything in the bed.', Harvest: 'Tap a planting to record a harvest.', Erase: 'Tap to remove. Removing a bed takes its plants too.', Label: 'Tap to place a label, then type its name.', Pencil: 'Draw freely.', Line: 'Drag to draw a drip line.', Measure: 'Drag to measure in feet.', Tree: 'Tap the page to place it.' }
-function inspect() {
-  const p = $('#ins'), o = sel(), t = active(); p.replaceChildren(); let tip = hints[t] || ''
-  if (tool === 'More') for (const [k, n] of Object.entries(extras)) control(p, n, () => { extra = k; shell() }, extra === k)
-  else if (tool === 'Tree') pick(p, 'What to place', [...Plants.all.filter(a => a.tree).map(a => [a.name, a.name + ' tree']), ['Tree', 'Shade tree'], ['Roses', 'Rose bed'], ['Greenhouse', 'Greenhouse']], decor, v => { decor = v })
-  else if (tool === 'Plant') {
-    if (!crop) { control(p, 'Choose a plant', () => browse(), false, 'save'); tip = 'Pick what to plant first.' } else {
-      const b = control(p, crop.name + ' · change', () => browse()); b.insertAdjacentHTML('afterbegin', '<span style="display:inline-block;vertical-align:middle;margin-right:6px">' + Looks.thumb(crop, 26) + '</span>')
-      control(p, 'Row', () => { placing = 'Row'; shell() }, placing === 'Row'); control(p, 'One at a time', () => { placing = 'One'; shell() }, placing === 'One')
-      if (placing === 'Row') input(p, 'Inches apart', spacing, v => { spacing = v; inspect() }, 'number', 1, 240, 1)
-      if (Looks.flowery(crop) || !crop.look) input(p, 'Color', ink, v => { ink = v }, 'color')
-      tip = placing === 'Row' ? 'Drag along a row, or tap a bed to fill its width. Spacing sets the count.' : 'Tap to place each plant.'
-    }
-  } else if (tool === 'Move' && !o) { control(p, '＋ Draw a bed', () => setTool('Bed')); control(p, '＋ Add plants', () => crop ? setTool('Plant') : browse()) }
-  else if (tool === 'Move') {
-    if (o.pts) p.append(el('b', { textContent: extras[o.kind] || o.kind }))
-    else {
-      if (by(o.parent)) control(p, '↑ ' + by(o.parent).name, () => { selected = o.parent; render() })
-      input(p, '', o.name, v => change(() => { o.name = v }))
-    }
-    if (!o.kind) {
-      if (isPlant(o)) {
-        input(p, 'Count', o.n, v => change(() => { o.n = v; if (o.space || v > 1) o.space = Core.lengthIn(o) / v }), 'number', 1, 600, 1)
-        if (Looks.flowery(lookOf(o)) || !lookOf(o)) input(p, 'Color', o.color, v => change(() => { o.color = v }), 'color')
-        control(p, o.planted ? '✓ Planted ' + pretty(o.planted) : 'Mark planted', () => o.planted ? details(o) : change(() => { o.planted = today() }))
-      } else {
-        for (const [k, n, max] of [['w', 'Width ft', 50], ['h', 'Depth ft', 24]]) input(p, n, Math.round(o[k] / 5) / 4, v => change(() => reshape(o, o.x, o.y, k === 'w' ? v * FT : o.w, k === 'h' ? v * FT : o.h)), 'number', .25, max, .25)
-        if (isBed(o)) control(p, '＋ Add plants', () => crop ? setTool('Plant') : browse())
-      }
-      if (grows(o)) control(p, 'Growing guide', () => browse(o))
-      control(p, isBed(o) ? 'Notes' : 'Dates and notes', () => details(o)); control(p, 'Copy', () => change(() => duplicate(o)))
-      const c = Core.crowding(o, items()), r = Core.rotation(doc, year, o)
-      tip = isBed(o) ? Core.kids(items(), o).reduce((s, a) => s + a.n, 0) + ' plants · ' + (o.w * o.h / 400).toFixed(1) + ' sq ft' : isPlant(o) ? o.n + (o.n > 1 ? ' plants, about ' + (Core.lengthIn(o) / o.n).toFixed(1).replace('.0', '') + ' in apart' : ' plant') : 'Drag the corners to resize.'
-      if (c) tip = c.text + (c.room ? '. This row has room for ' + c.room + '.' : '.')
-      else if (r) tip = r.name + ' (' + r.family + ' family) grew in this bed in ' + r.year + '. Moving the family each year helps avoid disease.'
-      $('#tip').classList.toggle('warn', !!c)
-    } else tip = o.pts ? '' : hints.Move
-    control(p, 'Remove', () => erase(o)); control(p, 'Done', () => { selected = null; render() })
-  } else p.append(el('span', { textContent: { Water: 'Watering', Harvest: 'Harvesting', Erase: 'Erasing', Bed: 'Drawing a bed', Path: 'Drawing a path' }[tool] }))
-  if (tool !== 'Move' || !o) $('#tip').classList.remove('warn')
-  $('#tip').textContent = tip
+/* ---------- the side panel ----------
+   Sliders change the plan while they move: live() edits, refresh() updates the numbers, commit() saves once. */
+const hints = { Move: 'Tap a bed to select it, then tap a planting inside it. Drag to move.', Bed: 'Drag corner to corner to draw a bed, or tap for an 8 × 4 ft one. 1 square = 1 ft.', Path: 'Trace a path.', Water: 'Tap a bed to log watering today.', Harvest: 'Tap a planting to record a harvest.', Erase: 'Tap to remove. Removing a bed takes its plants too.', Label: 'Tap to place a label, then type its name.', Pencil: 'Draw freely.', Line: 'Drag to draw a drip line.', Measure: 'Drag to measure in feet.', Tree: 'Tap the garden to place it.' }
+const open_ = { tune: false, notes: false }
+let fresheners = []
+const refresh = () => { for (const f of fresheners) f() }
+function live(fn) { if (!live.on) { snapshot(); live.on = true } fn(); refresh(); drawMap() }
+function commit() { if (live.on) { live.on = false; save() } }
+const show = fn => { fresheners.push(fn); fn() }
+function slider(p, k, label, { min, max, step = 1, get, set, say, band }) {
+  const out = el('output'), i = el('input', { type: 'range', min, max, step, ariaLabel: label }); i.dataset.k = k
+  i.oninput = () => live(() => set(+i.value)); i.onchange = commit
+  p.append(el('div', { className: 'slide' }, el('span', { textContent: label }), out, i))
+  show(() => { const v = get(); if (document.activeElement !== i || +i.value !== v) i.value = v; out.textContent = i.ariaValueText = say(v); const b = band?.(); i.style.setProperty('--a', b ? clamp((b[0] - min) / (max - min), 0, 1) * 100 + '%' : '0%'); i.style.setProperty('--b', b ? clamp((b[1] - min) / (max - min), 0, 1) * 100 + '%' : '0%') })
+  return i
 }
-function bedCards() {
-  const p = $('#beds'); p.replaceChildren(); if (getComputedStyle(p).display === 'none') return
-  const list = items().filter(isBed); if (!list.length) return
-  p.append(el('h3', { textContent: 'Beds' })); const g = el('div', { className: 'cards' }); p.append(g)
-  for (const b of list) {
-    const c = el('div', { className: 'card' }), kids = Core.kids(items(), b), warn = Core.crowding(b, items()), last = Core.lastWater(b, season())
-    c.append(el('button', { type: 'button', className: 'name', textContent: b.name, onclick: () => { selected = b.id; setTool('Move'); $('#ins').scrollIntoView({ block: 'nearest' }) } }), el('small', { textContent: feet(b.w) + ' × ' + feet(b.h) + ' ft' + (last ? ' · watered ' + ago(last) : '') }), el('span', { textContent: kids.map(o => o.name + ' × ' + o.n).join(', ') || 'Empty' }))
-    if (warn) c.append(el('small', { className: 'warn', textContent: warn.text })); g.append(c)
+function choice(p, label, options, value, fn) { const g = el('div', { className: 'seg', role: 'group', ariaLabel: label }); for (const [v, t] of options) control(g, t, () => { if (v !== value) change(() => fn(v)) }, v === value); p.append(g) }
+function dateRow(p, label, get, set, note) {
+  const row = el('div', { className: 'when' }, el('span', { textContent: label })), i = set && el('input', { type: 'date', ariaLabel: label }), t = el('span', { className: 'soft' }); if (i) { i.dataset.k = label; i.onchange = () => { if (Core.isDate(i.value) && +i.value.slice(0, 4) > 2000) change(() => set(i.value)) }; row.append(i) } row.append(t); p.append(row)
+  show(() => { const v = get(); row.hidden = !v && v !== ''; if (row.hidden) return; if (i) { i.value = v; t.textContent = note?.() || '' } else t.textContent = pretty(v) + (note?.() || '') })
+}
+function fold(p, k, title) { const d = el('details', { open: open_[k] }, el('summary', { textContent: title })); d.ontoggle = () => { open_[k] = d.open }; p.append(d); return d }
+/* A year drawn as one thin strip: seedlings, growing, picking. */
+const pct = d => clamp(Core.between(year + '-01-01', d) / 365, 0, 1) * 100
+function bars(o) {
+  const r = plan(o), seg = (cls, a, b, t) => a && b && b > a && pct(b) > pct(a) ? '<i class="' + cls + '" style="left:' + pct(a).toFixed(2) + '%;width:' + (pct(b) - pct(a)).toFixed(2) + '%" title="' + esc(t) + '"></i>' : ''
+  if (!r.out) return ''
+  const pickEnd = r.harvest && (r.end && r.end > r.harvest[0] ? r.end : r.harvest[1])
+  return (r.window ? seg('window', r.window.from, r.window.to, 'Usual planting time') : '') + seg('seedling', r.from === 'seed' && r.start, r.out, 'Seedlings indoors') + seg('grow', r.out, r.harvest?.[0] || (r.p.perennial ? year + '-12-31' : Core.plusDays(r.out, 30)), 'Growing') + (r.harvest ? seg('ripe', r.harvest[0], pickEnd === r.harvest[0] ? Core.plusDays(pickEnd, 5) : pickEnd, 'Harvest') : '')
+}
+const strip = o => { const e = el('div', { className: 'strip', ariaHidden: 'true' }); show(() => { e.innerHTML = frostMarks() + bars(o) }); return e }
+const frostMarks = () => { const s = garden().settings; return [['lastFrost', 'Last frost'], ['firstFrost', 'First frost']].map(([k, t]) => s[k] ? '<b style="left:' + pct(Core.inYear(s[k], +year)) + '%" title="' + t + '"></b>' : '').join('') }
+function frostFields(p) {
+  const s = garden().settings
+  for (const [k, t] of [['lastFrost', 'Last spring frost'], ['firstFrost', 'First fall frost']]) {
+    const i = el('input', { type: 'date', value: s[k] ? Core.inYear(s[k], +year) : '', ariaLabel: t }); i.dataset.k = k
+    i.onchange = () => { if (i.value && !Core.isDate(i.value)) return; change(() => { if (i.value) s[k] = i.value.slice(5); else delete s[k] }) }
+    p.append(el('div', { className: 'when' }, el('span', { textContent: t }), i))
   }
+}
+function inspect() {
+  const p = $('#ins'), o = sel(), t = active(), focus = p.contains(document.activeElement) && document.activeElement.dataset.k
+  p.replaceChildren(); fresheners = []
+  if (tool === 'More') { const g = el('div', { className: 'line' }); p.append(el('h3', { textContent: 'More tools' }), g); for (const [k, n] of Object.entries(extras)) control(g, n, () => { extra = k; shell() }, extra === k) }
+  else if (tool === 'Tree') { p.append(el('h3', { textContent: 'Trees and more' })); pick(p, 'What to place', [...Plants.all.filter(a => a.tree).map(a => [a.name, a.name + ' tree']), ['Tree', 'Shade tree'], ['Roses', 'Rose bed'], ['Greenhouse', 'Greenhouse']], decor, v => { decor = v }) }
+  else if (tool === 'Plant') plantTool(p)
+  else if (tool === 'Move' && o) (isPlant(o) ? planter : thing)(p, o)
+  else overview(p)
+  let tip = tool === 'Plant' ? crop ? placing === 'Row' ? 'Drag along a row, or tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick what to plant first.' : tool === 'Move' && o ? o.kind ? '' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
+  $('#tip').textContent = tip
+  if (focus) $('[data-k="' + CSS.escape(focus) + '"]', p)?.focus({ preventScroll: true })
+}
+function title(p, o, art) {
+  const i = el('input', { type: 'text', value: o.name, ariaLabel: 'Name', maxLength: 45, className: 'name' }); i.dataset.k = 'name'
+  i.onchange = () => { if (i.value.trim()) change(() => { o.name = i.value.trim() }); else i.value = o.name }
+  const h = el('div', { className: 'who' }); if (art) h.innerHTML = Looks.thumb(art, 46); h.append(i); h.append(el('button', { type: 'button', textContent: '×', ariaLabel: 'Done', onclick: () => { selected = null; render() } })); p.append(h)
+}
+function plantTool(p) {
+  p.append(el('h3', { textContent: 'Add plants' }))
+  if (!crop) { control(p.appendChild(el('div', { className: 'line' })), 'Choose a plant', () => browse(), false, 'save'); return }
+  const b = control(p.appendChild(el('div', { className: 'line' })), crop.name + ' · change', () => browse()); b.insertAdjacentHTML('afterbegin', '<span class="mini">' + Looks.thumb(crop, 30) + '</span>')
+  const g = el('div', { className: 'seg' }); p.append(g); for (const v of ['Row', 'One']) control(g, v === 'Row' ? 'In a row' : 'One at a time', () => { placing = v; shell() }, placing === v)
+  if (placing === 'Row') { const [a, z] = [Plants.gapMin(crop) || 6, Plants.gapMax(crop) || 12], out = el('output', { textContent: spacing + ' in' }), i = el('input', { type: 'range', min: 1, max: Math.max(24, Math.round(z * 1.6)), value: spacing, ariaLabel: 'Spacing', oninput: () => { spacing = +i.value; out.textContent = spacing + ' in' } }); i.style.setProperty('--a', (a - 1) / (i.max - 1) * 100 + '%'); i.style.setProperty('--b', (z - 1) / (i.max - 1) * 100 + '%'); p.append(el('div', { className: 'slide' }, el('span', { textContent: 'Spacing' }), out, i)) }
+  const r = Core.plan({ k: 6, plant: true, name: crop.name, reference: { id: crop.id, name: crop.name } }, garden(), year)
+  if (r.out) p.append(el('p', { className: 'soft', textContent: 'Best planted ' + pretty(r.out) + (r.harvest ? ', ready about ' + pretty(r.harvest[0]) : '') + '.' }))
+}
+/* One planting: change any part and the rest follows. */
+function planter(p, o) {
+  const g = garden(), look = lookOf(o), bed = by(o.parent), r0 = plan(o), gp = guide(o), R = () => plan(o)
+  title(p, o, look || {})
+  if (bed) control(p.appendChild(el('div', { className: 'crumb' })), '‹ ' + bed.name, () => { selected = bed.id; render() })
+  const warn = el('p', { className: 'note warn' }); p.append(warn)
+  show(() => { const c = crowded(o), t = Core.rotation(g, year, o); warn.textContent = c ? c.text + (c.room ? '. This row has room for ' + c.room + '.' : '.') : t ? t.name + ' (' + t.family + ' family) grew in this bed in ' + t.year + '. Another bed would help avoid disease.' : ''; warn.hidden = !warn.textContent })
+
+  if (o.space || o.n > 1) {
+    const long = () => Math.max(o.w, o.h), limit = bed ? o.w >= o.h ? bed.w : bed.h : o.w >= o.h ? W() : H(), gap = [Plants.gapMin(gp), Plants.gapMax(gp)], at = Math.round(Core.spaceOf(o))
+    slider(p, 'space', 'Spacing', { min: 1, max: Math.max(12, Math.round((gap[1] || 12) * 1.8), at), get: () => Math.round(Core.spaceOf(o)), set: v => { o.space = v; o.n = Core.fits(long(), v) }, say: v => v + ' in', band: gap[1] ? () => gap : null })
+    slider(p, 'len', 'Row length', { min: .5, max: Math.max(.5, limit / FT), step: .25, get: () => feet(long()), set: v => { const c = o.w >= o.h; reshape(o, o.x, o.y, c ? v * FT : o.w, c ? o.h : v * FT) }, say: v => v + ' ft' })
+  }
+  const count = el('input', { type: 'number', min: 1, max: 600, step: 1, ariaLabel: 'Plants' }); count.dataset.k = 'n'
+  count.onchange = () => { if (count.checkValidity() && count.value) change(() => { o.n = +count.value; if (o.space || o.n > 1) o.space = Core.lengthIn(o) / o.n }); else count.value = o.n }
+  const row = el('div', { className: 'when' }, el('span', { textContent: 'Plants' }), count); p.append(row); show(() => { count.value = o.n })
+  if (Looks.flowery(look) || !look) { const c = el('input', { type: 'color', value: o.color, ariaLabel: 'Color', oninput: () => live(() => { o.color = c.value }), onchange: commit }); row.append(c) }
+
+  p.append(el('h3', { textContent: 'Timing' }))
+  if (!r0.out) { p.append(el('p', { className: 'soft', textContent: r0.p.out || r0.p.fall ? 'Add this garden’s average frost dates and every date fills itself in.' : 'There’s no timing guide for this plant, so pick a planting date.' })); if (r0.p.out || r0.p.fall) frostFields(p) }
+  if (r0.canFall) choice(p, 'Season', [[false, 'Spring crop'], [true, 'Fall crop']], r0.fall, v => { if (v) o.fall = true; else delete o.fall; delete o.sow; delete o.date })
+  if (gp?.out || !gp) choice(p, 'Starts as', [['seed', 'Seeds indoors'], ['sow', 'Seeds outside'], ['plant', 'Young plant']], r0.from, v => { o.from = v })
+  if (r0.out) {
+    p.append(strip(o))
+    if (!o.planted) {
+      const base = r0.window?.from || r0.out, first = Core.plusDays(base < r0.out ? base : r0.out, -42), end = r0.window && r0.window.to > r0.out ? r0.window.to : r0.out, w = r0.window
+      slider(p, 'out', r0.from === 'sow' ? 'Sow outside' : 'Plant outside', { min: 0, max: Core.between(first, end) + 42, get: () => Core.between(first, R().out), set: v => { const d = Core.plusDays(first, v); if (o.date && !R().p.perennial) delete o.date; o.sow = d }, say: v => pretty(Core.plusDays(first, v)), band: w ? () => [Core.between(first, w.from), Core.between(first, w.to)] : null })
+      const typed = el('input', { type: 'date', ariaLabel: 'Planting date', onchange: () => { if (Core.isDate(typed.value) && +typed.value.slice(0, 4) > 2000) change(() => Core.aim(o, g, year, 'out', typed.value)) } }); typed.dataset.k = 'typed'
+      $('.slide:last-of-type output', p).replaceWith(typed); show(() => { typed.value = R().out })
+    }
+    const word = el('p', { className: 'note' }); p.append(word); show(() => { const r = R(); word.textContent = o.planted ? 'Planted ' + pretty(o.planted) + '.' : r.word || ''; word.className = 'note ' + (o.planted || !r.word ? '' : r.good ? 'good' : 'warn') })
+    if (o.sow && !o.planted && r0.window) control(p.appendChild(el('div', { className: 'line' })), 'Use the best date', () => change(() => { delete o.sow; delete o.date }))
+  }
+  const to = w => v => Core.aim(o, g, year, w, v), fixed = !!o.planted
+  dateRow(p, 'Start seeds', () => { const r = R(); return r.from === 'seed' && r.start }, fixed ? null : to('start'))
+  dateRow(p, 'Sprouts', () => R().sprout, null, () => ', about ' + R().germ + ' days')
+  if (!r0.out) dateRow(p, 'Planting date', () => '', to('out'))
+  dateRow(p, 'Harvest from', () => R().harvest?.[0] || (r0.p.perennial ? '' : null), fixed && !r0.p.perennial ? null : to('harvest'))
+  dateRow(p, 'Bed is free', () => !R().p.perennial && R().end, null)
+  slider(p, 'water', 'Water', { min: 1, max: 21, get: () => R().water, set: v => { o.water = v }, say: v => v === 1 ? 'every day' : 'every ' + v + ' days' })
+
+  const f = fold(p, 'tune', 'Fine-tune')
+  if (r0.from === 'seed') slider(f, 'weeks', 'Weeks indoors', { min: 1, max: 16, get: () => R().weeks, set: v => { o.weeks = v }, say: v => v + (v > 1 ? ' weeks' : ' week') })
+  if (r0.from !== 'plant') slider(f, 'germ', 'Sprouts in', { min: 2, max: 30, get: () => R().germ, set: v => { o.germ = v }, say: v => v + ' days' })
+  if (r0.days || !r0.p.perennial) slider(f, 'mature', 'Days to harvest', { min: 20, max: 260, get: () => R().days?.[0] || 60, set: v => { delete o.date; o.mature = v }, say: v => (R().days ? v : '–') + ' days' })
+  f.append(el('small', { textContent: 'Copy these from the seed packet if it differs.' }))
+  if (['weeks', 'germ', 'mature', 'water', 'from', 'date'].some(k => o[k] !== undefined)) control(f.appendChild(el('div', { className: 'line' })), 'Back to the guide', () => change(() => { for (const k of ['weeks', 'germ', 'mature', 'water', 'from', 'date']) delete o[k] }))
+  const n = fold(p, 'notes', o.notes ? 'Notes ✓' : 'Notes and progress')
+  notes(n, o)
+  for (const [k, t] of [['planted', 'Really planted'], ['over', 'Finished']]) { const i = el('input', { type: 'date', value: o[k] || '', ariaLabel: t }); i.dataset.k = k; i.onchange = () => { if (!i.value || Core.isDate(i.value)) change(() => { if (i.value) o[k] = i.value; else delete o[k] }) }; n.append(el('div', { className: 'when' }, el('span', { textContent: t }), i)) }
+  actions(p, o, true)
+}
+function notes(p, o) { const t = el('textarea', { rows: 3, value: o.notes || '', ariaLabel: 'Notes', placeholder: 'Notes' }); t.dataset.k = 'notes'; t.onchange = () => change(() => { if (t.value.trim()) o.notes = t.value; else delete o.notes }); p.append(t) }
+function actions(p, o, guideToo) { const l = el('div', { className: 'line foot' }); p.append(l); if (guideToo) control(l, 'Growing guide', () => browse(o)); if (!o.pts && o.kind !== 'Label') control(l, 'Copy', () => change(() => duplicate(o))); control(l, 'Remove', () => erase(o)) }
+function rows(p, list) {
+  for (const a of list) {
+    const b = el('button', { type: 'button', className: 'crop', onclick: () => { selected = a.id; tool = 'Move'; shell() } }), r = plan(a)
+    b.innerHTML = Looks.thumb(lookOf(a) || {}, 26) + '<span>' + esc(a.name) + (a.n > 1 ? ' × ' + a.n : '') + '<small>' + (r.out ? pretty(r.out) + (r.harvest ? ' → ' + pretty(r.harvest[0]) : '') : 'no dates yet') + '</small></span>'; b.append(strip(a)); p.append(b)
+  }
+}
+/* Beds, trees, buildings, drawings. */
+function thing(p, o) {
+  if (o.pts) { title(p, { name: extras[o.kind] || o.kind }); $('.name', p).disabled = true; if (o.kind !== 'Path' && o.kind !== 'Pencil') p.append(el('p', { textContent: distance(o).toFixed(1) + ' ft long' })); return actions(p, o) }
+  title(p, o); if (o.kind) return actions(p, o)
+  for (const [k, n, max] of [['w', 'Width', W()], ['h', 'Depth', H()]]) slider(p, k, n, { min: .5, max: max / FT, step: .25, get: () => feet(o[k]), set: v => reshape(o, o.x, o.y, k === 'w' ? v * FT : o.w, k === 'h' ? v * FT : o.h), say: v => v + ' ft' })
+  if (isBed(o)) {
+    const m = el('div', { className: 'meter' }, el('i')), t = el('p', { className: 'note' }), list = Core.kids(items(), o); p.append(m, t)
+    show(() => { const area = o.w * o.h / 400, need = Core.peak(o, items(), garden(), year), c = crowded(o); m.firstChild.style.width = Math.min(100, need / area * 100) + '%'; m.classList.toggle('over', !!c); t.className = 'note ' + (c ? 'warn' : ''); t.textContent = need ? 'At its fullest, plants need ' + +need.toFixed(1) + ' of ' + +area.toFixed(1) + ' sq ft.' : +area.toFixed(1) + ' sq ft, nothing planned yet.' })
+    control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => crop ? setTool('Plant') : browse(), false, 'save')
+    rows(p, list.sort((a, b) => (plan(a).out || '9') < (plan(b).out || '9') ? -1 : 1))
+    const dry = list.map(a => [plan(a).water, a.name]).sort((a, b) => a[0] - b[0])[0]; if (dry) p.append(el('p', { className: 'soft', textContent: 'Water every ' + (dry[0] > 1 ? dry[0] + ' days' : 'day') + ', set by the ' + dry[1].toLowerCase() + '.' }))
+  } else if (guide(o)?.tree) { const c = crowdTree(o); if (c) p.append(el('p', { className: 'soft', textContent: c })) }
+  notes(fold(p, 'notes', o.notes ? 'Notes ✓' : 'Notes'), o); actions(p, o, grows(o))
+}
+const crowdTree = o => { const g = guide(o); return g.name + ' trees want ' + Plants.inches(g.gap) + ' between them. This one is drawn ' + feet(o.w) + ' ft wide.' }
+/* Nothing selected: the garden itself. */
+function overview(p) {
+  const s = garden().settings, g = garden(), i = el('input', { type: 'text', value: s.name, ariaLabel: 'Garden name', maxLength: 45, className: 'name' }); i.dataset.k = 'garden'
+  i.onchange = () => { if (i.value.trim()) change(() => { s.name = i.value.trim() }); else i.value = s.name }
+  p.append(el('div', { className: 'who' }, i))
+  if (!s.lastFrost || !s.firstFrost) p.append(el('p', { className: 'note', textContent: 'Start here: planting, sprouting and harvest dates are all counted from these two. Search “average frost dates” with your zip code.' }))
+  frostFields(p)
+  const size = el('div', { className: 'when' }, el('span', { textContent: 'Size in feet' })); p.append(size)
+  for (const [k, n] of [['w', 'Garden width'], ['h', 'Garden depth']]) { const e = el('input', { type: 'number', min: 4, max: 200, step: 1, value: s[k], ariaLabel: n }); e.dataset.k = 'g' + k; e.onchange = () => { if (!e.checkValidity() || !e.value) { e.value = s[k]; return } change(() => { s[k] = +e.value; for (const o of items()) if (o.pts) o.pts = o.pts.map(([x, y]) => [clamp(x, 0, W()), clamp(y, 0, H())]); else if (isPlant(o) && o.parent) continue; else reshape(o, o.x, o.y, o.w, o.h) }) }; size.append(e) }
+  p.append(el('div', { className: 'soft', textContent: 'Soil' })); choice(p, 'Soil', [['sandy', 'Sandy'], ['loam', 'Loam'], ['clay', 'Clay']], s.soil, v => { s.soil = v })
+  const l = el('div', { className: 'line' }); p.append(l); control(l, '＋ Draw a bed', () => setTool('Bed'), tool === 'Bed'); control(l, '＋ Add plants', () => crop ? setTool('Plant') : browse())
+  const beds = items().filter(isBed), loose = items().filter(o => isPlant(o) && !by(o.parent))
+  for (const b of beds) {
+    const c = crowded(b); const h = el('button', { type: 'button', className: 'bedname', textContent: b.name, onclick: () => { selected = b.id; tool = 'Move'; shell() } }); h.append(el('small', { className: c ? 'warn' : '', textContent: c ? 'too full' : feet(b.w) + ' × ' + feet(b.h) + ' ft' })); p.append(h)
+    rows(p, Core.kids(items(), b))
+  }
+  if (loose.length) { p.append(el('h3', { textContent: 'On their own' })); rows(p, loose) }
+}
+/* The slider under the map: see the garden on any day of the year. */
+function season_() {
+  const p = $('#time'); p.hidden = !items().some(isPlant); if (p.hidden) { view = null; return }
+  p.replaceChildren(); const start = year + '-01-01', out = el('output'), all = control(p, 'Whole year', () => { view = null; drawMap(); say() })
+  const i = el('input', { type: 'range', min: 0, max: 364, step: 1, value: view ? Core.between(start, view) : 120, ariaLabel: 'Day of the year' })
+  const say = () => { out.textContent = view ? pretty(view) : 'Slide to see any day'; i.ariaValueText = out.textContent; all.classList.toggle('on', !view); p.classList.toggle('off', !view); if (view) { const n = items().filter(isPlant).map(o => Core.stage(o, garden(), year, view).is), c = k => n.filter(v => v === k).length; $('#tip').textContent = [[c('growing'), 'growing'], [c('ripe'), 'ready to pick'], [c('before'), 'still to plant']].filter(a => a[0]).map(a => a.join(' ')).join(' · ') || 'Nothing in the ground' } }
+  i.oninput = () => { view = Core.plusDays(start, +i.value); drawMap(); say() }
+  p.append(el('div', { className: 'dial' }, i, el('div', { className: 'months', ariaHidden: 'true', innerHTML: 'JFMAMJJASOND'.split('').map(m => '<span>' + m + '</span>').join('') })), out); say()
 }
 
 /* ---------- touch and mouse ---------- */
@@ -324,8 +468,8 @@ map.onpointerdown = e => {
   if (t === 'Harvest') { if (o && !o.kind) isBed(o) ? toast('Tap a planting inside the bed.') : harvestLog(o); return }
   if (t === 'Move' && !o) { if (selected) { selected = null; render() } return }
   if (t === 'Label' || t === 'Tree') {
-    snapshot(); const k = { Roses: 5, Greenhouse: 4 }[decor] || 3, a = t === 'Label' ? { id: uid(), t: 0, kind: 'Label', x, y, name: 'New note' } : make(k, x, y, 150, k === 5 ? 110 : 150, decor)
-    bound(a); items().push(a); finish(a); if (t === 'Label') $('#ins input')?.select(); return
+    snapshot(); const k = { Roses: 5, Greenhouse: 4 }[decor] || 3, a = t === 'Label' ? { id: uid(), t: 0, kind: 'Label', x, y, name: 'New note' } : make(k, x, y, Math.min(150, W() / 2, H() / 2 * 1.3), Math.min(k === 5 ? 110 : 150, H() / 2), decor)
+    bound(a); items().push(a); finish(a); if (t === 'Label') $('#ins input[type=text]')?.select(); return
   }
   if (t === 'Plant') {
     if (!crop) return browse()
@@ -349,8 +493,8 @@ function moveTo(e) {
   if (t === 'Bed' || handle) {
     if (orig) { Object.assign(o, structuredClone(orig)); for (const k of drag.kids) Object.assign(by(k.id), structuredClone(k)) }
     const [u, v] = handle ? handle.split(',').map(Number) : [1, 1], ax = handle ? orig.x - u * orig.w / 2 : snap(drag.x), ay = handle ? orig.y - v * orig.h / 2 : snap(drag.y)
-    x = clamp(snap(x), 0, WIDTH); y = clamp(snap(y), 0, HEIGHT)
-    const w = clamp(Math.abs(x - ax), 5, WIDTH), h = clamp(Math.abs(y - ay), 5, HEIGHT)
+    x = clamp(snap(x), 0, W()); y = clamp(snap(y), 0, H())
+    const w = clamp(Math.abs(x - ax), 5, W()), h = clamp(Math.abs(y - ay), 5, H())
     reshape(o, ax + (x < ax ? -1 : 1) * w / 2, ay + (y < ay ? -1 : 1) * h / 2, w, h)
   } else if (t === 'Plant') {
     if (b) { x = clamp(x, b.x - b.w / 2, b.x + b.w / 2); y = clamp(y, b.y - b.h / 2, b.y + b.h / 2) }
@@ -379,7 +523,7 @@ map.onpointerup = e => {
 map.onpointercancel = () => { if (!drag) return; const c = drag.changed; drag = null; if (c) { doc = past.pop(); render() } }
 map.onfocus = null
 $('#zoom').onclick = e => { const b = e.target.closest('button'); if (!b) return; zoom = clamp(zoom * (b.ariaLabel === 'Zoom in' ? 1.4 : 1 / 1.4), 1, 4); if (zoom < 1.1) zoom = 1; const v = $('#viewport'), cx = (v.scrollLeft + v.clientWidth / 2) / v.scrollWidth, cy = (v.scrollTop + v.clientHeight / 2) / v.scrollHeight; map.style.setProperty('--z', zoom); v.scrollTo(cx * v.scrollWidth - v.clientWidth / 2, cy * v.scrollHeight - v.clientHeight / 2) }
-function report(o) { const c = Core.crowding(o, items()) || by(o.parent) && Core.crowding(by(o.parent), items()), r = Core.rotation(doc, year, o); if (c) toast(c.text, true); else if (r) toast(r.name + ' (same family) grew here in ' + r.year + '. Consider another bed.') }
+function report(o) { const c = crowded(o) || by(o.parent) && crowded(by(o.parent)), r = Core.rotation(garden(), year, o); if (c) toast(c.text, true); else if (r) toast(r.name + ' (same family) grew here in ' + r.year + '. Consider another bed.') }
 function locate(o) { selected = o.id; tool = 'Move'; go('Garden'); requestAnimationFrame(() => nodes.get(o.id)?.g.scrollIntoView({ block: 'nearest', inline: 'center' })) }
 
 /* ---------- logging ---------- */
@@ -394,20 +538,17 @@ function harvestLog(o) {
   modal('Harvest · ' + o.name, field('Date', 'date', today(), 'date') + '<div class="pair">' + number('Amount', 'qty', 1, 99999, .01, .01) + '<label>Unit<select name="unit">' + optionList(Core.UNITS, last?.unit || 'lb') + '</select></label></div>' + field('Notes', 'notes', '', 'text', '') + (isPlant(o) ? '<label class="check"><input type="checkbox" name="over"> That was the last of it</label>' : ''), d => { season().logs.push({ id: uid(), t: 0, item: o.id, name: o.name, mode: 'Harvest', date: d.date, qty: +d.qty, unit: d.unit, notes: d.notes }); if (d.over) o.over = d.date })
 }
 
-/* ---------- this week ---------- */
-function weekPage() {
-  const p = $('#page'), now = today(), w = Core.week(doc, year, now), s = doc.settings; p.replaceChildren()
-  p.append(el('h2', { textContent: new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }), style: 'margin-top:14px' }))
-  if (!s.lastFrost || !s.firstFrost) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'When does frost end and begin where you garden?' }), el('span', { textContent: 'Those two dates are what planting times are counted from. Without them this page can only show dates you’ve set yourself.' })); const l = el('div', { className: 'line' }); control(l, 'Set frost dates', settingsDialog, false, 'save'); c.append(l); p.append(c) }
+/* ---------- to do ---------- */
+function todo(p) {
+  const now = today(), w = Core.week(garden(), year, now), s = garden().settings
   if (w.frost !== undefined) p.append(el('div', { className: 'card late', style: 'margin-top:12px' }, el('b', { textContent: 'Frost season is close' }), el('span', { textContent: 'Your average first frost is ' + pretty(Core.inYear(s.firstFrost, +year)) + '. Watch the forecast, and pick or cover anything tender.' })))
-  if (+year < planYear() && !doc.seasons[planYear()] && +Object.keys(doc.seasons).sort().at(-1) + 1 === planYear()) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'Ready to plan ' + planYear() + '?' }), el('span', { textContent: 'Keep ' + year + ' as it is and start a clean page with your beds and perennials in place.' })); const l = el('div', { className: 'line' }); control(l, 'Start ' + planYear(), newSeason, false, 'save'); c.append(l); p.append(c) }
   p.append(el('h3', { textContent: 'To do now' }))
-  if (!w.now.length) p.append(el('p', { textContent: 'Nothing needs doing this week.' + (items().some(isPlant) ? '' : ' Add some plants and they’ll show up here when it’s time.') }))
+  if (!w.now.length) p.append(el('p', { textContent: 'Nothing needs doing in the next week.' + (items().some(isPlant) ? '' : ' Add some plants and they’ll show up here when it’s time.') }))
   const g = el('div', { className: 'cards' }); p.append(g)
   for (const t of w.now) {
     const o = by(t.id), c = el('div', { className: 'card' + (t.late ? ' late' : '') }, el('button', { type: 'button', className: 'name', textContent: t.title, onclick: () => locate(o) }), el('small', { textContent: t.note })), l = el('div', { className: 'line' }); c.append(l); g.append(c)
     const set = (label, fn, said, main) => control(l, label, () => { change(fn); toast(said, true) }, false, main ? 'save' : '')
-    if (t.type === 'plant') { set('Planted today', () => { o.planted = now }, o.name + ' marked planted', true); control(l, 'Pick a date', () => details(o)) }
+    if (t.type === 'plant') { set('Planted today', () => { o.planted = now }, o.name + ' marked planted', true); control(l, 'Pick a date', () => locate(o)) }
     if (t.type === 'seed') set('Started today', () => { o.seeded = now }, o.name + ' seeds started', true)
     if (t.type === 'harvest') { control(l, 'Log harvest', () => harvestLog(o), false, 'save'); if (isPlant(o)) set('All finished', () => { o.over = now }, o.name + ' finished for the season') }
     if (t.type === 'water') control(l, 'Watered today', () => water(o), false, 'save')
@@ -419,42 +560,54 @@ function weekPage() {
   p.append(el('small', { style: 'margin-top:22px', textContent: 'Times are averages counted from your frost dates. Seed packets and the forecast know better.' }))
 }
 
-/* ---------- calendar and list ---------- */
-let dateType = 'sow'
-function calendarPage() {
-  const p = $('#page'); p.replaceChildren()
-  const line = el('div', { className: 'line', style: 'justify-content:center;margin-top:12px' }), list = items().filter(grows); p.append(line)
-  control(line, 'Month', () => { listView = false; render() }, !listView); control(line, 'List', () => { listView = true; render() }, listView)
-  if (!list.length) { p.append(el('p', { textContent: 'Plants you add will show up here with their dates.' })); control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => browse(), false, 'save'); return }
-  if (listView) {
-    const t = el('table'), box = el('div', { className: 'scroll' }, t); p.append(box); t.innerHTML = '<thead><tr><th>Plant</th><th>Where</th><th>Count</th><th>Plan to plant</th><th>Planted</th><th>Harvest</th><th></th></tr></thead><tbody></tbody>'
-    const body = $('tbody', t), order = [...items().filter(isBed).flatMap(b => list.filter(o => o.parent === b.id)), ...list.filter(o => !by(o.parent))]
-    for (const o of order) {
-      const r = body.insertRow(); r.classList.toggle('active', selected === o.id); input(r.insertCell(), '', o.name, v => change(() => { o.name = v }))
-      const c = Core.crowding(o, items()), cell = r.insertCell(); cell.textContent = by(o.parent)?.name || 'On its own'; if (c) cell.append(el('small', { className: 'warn', style: 'display:block', textContent: c.text }))
-      if (isPlant(o)) { const n = input(r.insertCell(), '', o.n, v => change(() => { o.n = v; if (o.space || v > 1) o.space = Core.lengthIn(o) / v }), 'number', 1, 600, 1); n.ariaLabel = 'Count' } else r.insertCell().textContent = '1'
-      for (const [k, n] of [['sow', 'Plan to plant'], ['planted', 'Planted'], ['date', 'Harvest']]) input(r.insertCell(), n, o[k], v => change(() => { if (v) o[k] = v; else delete o[k] }), 'date')
-      control(r.insertCell(), 'Find', () => locate(o))
+/* ---------- schedule ---------- */
+function schedulePage() {
+  const p = $('#page'); p.replaceChildren(); fresheners = []
+  const line = el('div', { className: 'line', style: 'margin-top:12px' }); p.append(line); for (const v of ['Timeline', 'Month', 'To do']) control(line, v, () => { sched = v; render() }, sched === v)
+  const s = garden().settings
+  if (!s.lastFrost || !s.firstFrost) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'When does frost end and begin at ' + s.name + '?' }), el('span', { textContent: 'These two dates place everything else on the schedule.' })); frostFields(c); p.append(c) }
+  if (!items().some(isPlant)) { p.append(el('p', { textContent: 'Nothing planned in ' + s.name + ' for ' + year + ' yet.' })); control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => browse(), false, 'save') }
+  else ({ Timeline: timeline, Month: monthView, 'To do': todo })[sched](p)
+}
+function timeline(p) {
+  p.append(el('div', { className: 'key', innerHTML: '<span><i class="window"></i>Usual planting time</span><span><i class="seedling"></i>Seeds indoors</span><span><i class="grow"></i>Growing</span><span><i class="ripe"></i>Harvest</span><span><b></b>Frost dates</span>' }))
+  const chart = el('div', { className: 'chart' }), months = el('div', { className: 'track months', innerHTML: 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').map(m => '<span>' + m + '</span>').join('') }); p.append(chart); chart.append(el('div', { className: 'lane head' }, el('span'), months))
+  const groups = [...items().filter(isBed).map(b => [b, Core.kids(items(), b)]), [null, items().filter(o => isPlant(o) && !by(o.parent) && !o.over)]].filter(g => g[1].length)
+  for (const [b, list] of groups) {
+    const c = b && crowded(b), h = el('div', { className: 'group', textContent: b ? b.name : 'On their own' }); if (c) h.append(el('small', { className: 'warn', textContent: ' too full' })); chart.append(h)
+    for (const o of list.sort((x, y) => (plan(x).out || '9') < (plan(y).out || '9') ? -1 : 1)) {
+      const name = el('button', { type: 'button', className: 'crop', onclick: () => locate(o) }), track = el('div', { className: 'track' }), when = el('small'); name.innerHTML = Looks.thumb(lookOf(o) || {}, 24) + '<span>' + esc(o.name) + (o.n > 1 ? ' × ' + o.n : '') + '</span>'; $('span', name).append(when)
+      chart.append(el('div', { className: 'lane' }, name, track))
+      show(() => { const r = plan(o); track.innerHTML = frostMarks() + (today().startsWith(year) ? '<b class="now" style="left:' + pct(today()) + '%" title="Today"></b>' : '') + bars(o); when.textContent = r.out ? pretty(r.out) + (r.harvest ? ' → ' + pretty(r.harvest[0]) : '') : 'no dates yet'; track.classList.toggle('bad', r.good === false) })
+      if (o.planted || !plan(o).out) continue
+      track.tabIndex = 0; track.classList.add('grab'); track.setAttribute('role', 'slider'); track.dataset.k = o.id
+      show(() => { const r = plan(o); track.ariaLabel = o.name + ' planting date'; track.ariaValueText = pretty(r.out) + '. ' + (r.word || ''); track.ariaValueMin = 0; track.ariaValueMax = 365; track.ariaValueNow = Core.between(year + '-01-01', r.out) })
+      const move = (from, days) => { const d = Core.plusDays(from, days); o.sow = d < year + '-01-01' ? year + '-01-01' : d > year + '-12-31' ? year + '-12-31' : d; delete o.date }
+      let d
+      track.onpointerdown = e => { if (e.button !== 0 || !e.target.matches('.seedling, .grow, .ripe')) return; d = { x: e.clientX, w: track.clientWidth, out: plan(o).out }; track.setPointerCapture(e.pointerId) }
+      track.onpointermove = e => { if (!d) return; const n = Math.round((e.clientX - d.x) / d.w * 365); if (!d.moved && Math.abs(e.clientX - d.x) < 4) return; d.moved = true; live(() => move(d.out, n)) }
+      track.onpointerup = () => { const was = d; d = null; if (was?.moved) commit(); else if (was) locate(o) }
+      track.onpointercancel = () => { d = null; commit() }
+      track.onkeydown = e => { const n = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!n) return; e.preventDefault(); change(() => move(plan(o).out, n * (e.shiftKey ? 7 : 1))); $('[data-k="' + CSS.escape(o.id) + '"]')?.focus() }
     }
-    return
   }
+  p.append(el('small', { style: 'margin-top:14px', textContent: 'Drag a bar to move a planting. Its seed-starting and harvest dates come along. Bars outside the usual planting time get a red edge.' }))
+}
+function monthView(p) {
+  if (!month) { const first = items().filter(isPlant).map(o => plan(o)).map(r => r.start || r.out).filter(d => d?.startsWith(year)).sort()[0]; month = Core.day(today().startsWith(year) ? today() : first || year + '-04-01'); month.setDate(1) }
   const top = el('div', { className: 'line', style: 'justify-content:center' }), shift = n => { month.setMonth(month.getMonth() + n); render() }; p.append(top)
-  control(top, '‹', () => shift(-1)).ariaLabel = 'Previous month'; top.append(el('strong', { textContent: month.toLocaleString('en-US', { month: 'long', year: 'numeric' }) })); control(top, '›', () => shift(1)).ariaLabel = 'Next month'; control(top, 'Today', () => { month = new Date(); month.setDate(1); render() })
-  const opts = el('div', { className: 'line', style: 'justify-content:center' }); p.append(opts)
-  const who = pick(opts, 'Schedule a planting', [['', 'Set a date for…'], ...list.map(o => [o.id, (by(o.parent)?.name ? by(o.parent).name + ' / ' : '') + o.name + (isPlant(o) ? ' × ' + o.n : '')])], list.some(o => o.id === selected) ? selected : '', v => { selected = v || null; render() }); who.style.width = 'auto'
-  pick(opts, 'Which date', [['sow', 'Plan to plant'], ['planted', 'Planted'], ['date', 'Harvest']], dateType, v => { dateType = v }).style.width = 'auto'
-  const tip = el('small', { style: 'text-align:center', textContent: 'Choose a planting, then tap a day. Dashed entries are estimates.' }); p.append(tip)
+  control(top, '‹', () => shift(-1)).ariaLabel = 'Previous month'; top.append(el('strong', { textContent: month.toLocaleString('en-US', { month: 'long', year: 'numeric' }) })); control(top, '›', () => shift(1)).ariaLabel = 'Next month'
   const grid = el('div', { id: 'days' }); p.append(el('div', { className: 'scroll' }, grid)); grid.innerHTML = 'Sun Mon Tue Wed Thu Fri Sat'.split(' ').map(n => '<b>' + n + '</b>').join('') + '<div></div>'.repeat(month.getDay())
+  const list = items().filter(o => grows(o) && !o.over).map(o => [o, plan(o)])
   for (let d = 1, last = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate(); d <= last; d++) {
-    const k = Core.key(new Date(month.getFullYear(), month.getMonth(), d)), cell = el('div', { className: 'day' + (k === today() ? ' today' : '') }); grid.append(cell)
-    const assign = () => { if (!who.value) { who.focus(); tip.textContent = 'Choose a planting first.'; return } change(() => { by(who.value)[dateType] = k }) }
-    control(cell, d, assign).ariaLabel = pretty(k); cell.onclick = e => { if (e.target === cell) assign() }
-    const event = (o, label, cls, fn = () => o && locate(o)) => { control(cell, label, fn).className = 'event ' + cls }
-    for (const o of list) {
-      if (o.planted === k) event(o, 'Planted ' + o.name, ''); else if (o.sow === k && !o.planted) event(o, 'Plant ' + o.name, '')
-      if (o.date === k) event(o, 'Harvest ' + o.name, 'pick'); else if (!o.date && !o.over && isPlant(o) && Core.harvestOf(o)?.[0] === k) event(o, o.name + ' ready?', 'est')
+    const k = Core.key(new Date(month.getFullYear(), month.getMonth(), d)), cell = el('div', { className: 'day' + (k === today() ? ' today' : '') }, el('small', { textContent: d })); grid.append(cell)
+    const event = (label, cls, fn) => { control(cell, label, fn).className = 'event ' + cls }
+    for (const [o, r] of list) {
+      if (isPlant(o) && r.from === 'seed' && r.start === k) event('Start ' + o.name, 'seedling', () => locate(o))
+      if (isPlant(o) && r.out === k) event((o.planted ? 'Planted ' : r.from === 'sow' ? 'Sow ' : 'Plant ') + o.name, 'grow', () => locate(o))
+      if (r.harvest?.[0] === k) event('Harvest ' + o.name, 'ripe', () => locate(o))
     }
-    for (const l of season().logs) if (l.date === k) event(null, l.mode === 'Water' ? 'Watered ' + l.name : 'Picked ' + l.qty + ' ' + l.unit + ' ' + l.name, l.mode === 'Water' ? 'water' : 'pick', () => editLog(l))
+    for (const l of season().logs) if (l.date === k) event(l.mode === 'Water' ? 'Watered ' + l.name : 'Picked ' + l.qty + ' ' + l.unit + ' ' + l.name, l.mode === 'Water' ? 'water' : 'ripe', () => editLog(l))
   }
 }
 
@@ -462,13 +615,13 @@ function calendarPage() {
 let journalMode = 'All'
 function journalPage() {
   const p = $('#page'); p.replaceChildren(el('h2', { textContent: year + ' journal', style: 'margin-top:14px' }))
-  const { years, rows } = Core.harvests(doc)
+  const { years, rows } = Core.harvests(garden())
   if (rows.length) {
     p.append(el('h3', { textContent: years.length > 1 ? 'Harvest by year' : 'Harvest so far' })); const t = el('table'); t.innerHTML = '<thead><tr><th>Crop</th>' + years.map(y => '<th>' + y + '</th>').join('') + '</tr></thead><tbody>' + rows.map(r => '<tr><td>' + esc(r.name) + '</td>' + years.map(y => '<td>' + (r.by[y] ? +r.by[y].toFixed(2) + ' ' + r.unit : '–') + '</td>').join('') + '</tr>').join('') + '</tbody>'; p.append(el('div', { className: 'scroll' }, t))
   }
   const line = el('div', { className: 'line', style: 'margin-top:16px' }); p.append(line); for (const m of ['All', 'Harvest', 'Water']) control(line, m, () => { journalMode = m; render() }, journalMode === m)
   const logs = season().logs.filter(l => journalMode === 'All' || l.mode === journalMode).sort((a, b) => b.date.localeCompare(a.date))
-  if (!logs.length) { p.append(el('p', { textContent: 'Nothing logged yet. Use Water and Harvest on the Garden page.' })); return }
+  if (!logs.length) { p.append(el('p', { textContent: 'Nothing logged yet. On the Garden page, More has Log water and Log harvest.' })); return }
   const t = el('table'); p.append(el('div', { className: 'scroll' }, t))
   for (const l of logs) { const r = t.insertRow(); r.insertCell().textContent = pretty(l.date); const c = r.insertCell(); c.append(el('b', { textContent: l.name }), l.mode === 'Water' ? ' watered' : ' ' + l.qty + ' ' + l.unit); if (l.notes) c.append(el('small', { style: 'display:block', textContent: l.notes })); control(r.insertCell(), 'Edit', () => editLog(l)) }
 }
@@ -486,30 +639,23 @@ function modal(title, body, fn, label = 'Save') {
 $('#close').onclick = () => dlg.close()
 const field = (label, n, v = '', type = 'text', attr = 'required') => '<label>' + label + '<input name="' + n + '" type="' + type + '" value="' + esc(v) + '" ' + attr + '></label>'
 const number = (l, n, v, max, min = 1, step = 1) => field(l, n, v, 'number', 'required min="' + min + '" max="' + max + '" step="' + step + '"')
-function details(o) {
-  const dates = !grows(o) ? '' : (isPlant(o) ? '<div class="pair">' + field('Plan to plant', 'sow', o.sow, 'date', '') + field('Planted', 'planted', o.planted, 'date', '') + '</div>' : '') + '<div class="pair">' + field('Expect harvest', 'date', o.date, 'date', '') + (isPlant(o) ? field('Finished', 'over', o.over, 'date', '') : '') + '</div>'
-  modal(o.name, field('Name', 'name', o.name, 'text', 'required maxlength="45"') + dates + '<label>Notes<textarea name="notes" rows="4">' + esc(o.notes) + '</textarea></label>', d => { for (const k in d) if (d[k]) o[k] = d[k]; else if (k !== 'name') delete o[k] })
-}
-function settingsDialog() {
-  const s = doc.settings, y = +year, val = v => v ? Core.inYear(v, y) : ''
-  modal('Garden settings', '<p>Search for your town or zip code plus “average frost dates”, then enter them here. The year doesn’t matter.</p><div class="pair">' + field('Average last spring frost', 'last', val(s.lastFrost), 'date', '') + field('Average first fall frost', 'first', val(s.firstFrost), 'date', '') + '</div>' + number('Remind me to water after this many days', 'days', s.waterDays || 3, 30), d => { for (const [k, n] of [['lastFrost', 'last'], ['firstFrost', 'first']]) if (d[n]) s[k] = d[n].slice(5); else delete s[k]; s.waterDays = +d.days })
-}
 function menu() {
-  modal('Garden notebook', '<p>The page is 50 × 24 ft.</p>')
+  modal('Garden notebook', '')
   const add = (t, fn) => control(form, t, () => { dlg.close(); fn() })
-  add('Frost dates and watering', settingsDialog); add('Sync between devices', syncDialog); add('Type a command', () => promptBar()); add('Add dates to my phone’s calendar', () => { download('julias-garden-' + year + '.ics', Core.calendarFile(doc, year, new Date().toISOString().replace(/[-:]|\.\d+/g, '')), 'text/calendar'); toast('Open the downloaded file to add the dates.') })
-  add('Export a backup', exportFile); add('Restore a backup', importFile); add('Print', () => { go('Garden'); print() })
-  add('Clear ' + year, () => { if (confirm('Clear everything in ' + year + '? Other years stay. You can undo this before you leave.')) change(() => { season().items = []; season().logs = []; selected = null }) })
+  add('Sync between devices', syncDialog); add('Type a command', () => promptBar()); add('Add dates to my phone’s calendar', () => { download('julias-garden-' + year + '.ics', Core.calendarFile(garden(), year, new Date().toISOString().replace(/[-:]|\.\d+/g, '')), 'text/calendar'); toast('Open the downloaded file to add the dates.') })
+  add('Export all gardens', exportFile); add('Restore a backup', importFile); add('Print', () => { go('Garden'); print() })
+  if (order().length > 1) add('Delete ' + garden().settings.name, () => { const n = garden().settings.name; if (confirm('Delete ' + n + ' and all its years? You can undo this before you leave.')) { change(() => { delete doc.gardens[gid]; settle() }); remember(); toast(n + ' deleted', true) } })
+  add('Clear ' + year + ' in ' + garden().settings.name, () => { if (confirm('Clear everything in ' + garden().settings.name + ' for ' + year + '? Other years and gardens stay. You can undo this before you leave.')) change(() => { season().items = []; season().logs = []; selected = null }) })
 }
 function syncDialog() {
   if (Sync.on()) {
     const s = Sync.state(); modal('Sync between devices', '<p>' + (s.bad ? '<b class="warn">' + esc(s.why) + '</b>' : 'On. ' + esc(s.text) + '.') + '</p><p>To add another device, open this page there and connect it with the same key.</p>')
     control(form, 'Sync now', () => { dlg.close(); Sync.soon(0) }, false, 'save'); control(form, 'Turn off on this device', () => { dlg.close(); Sync.disconnect() }); return
   }
-  modal('Sync between devices', '<p>The garden is kept in a file on GitHub, so any device with the same key shows the same garden. Changes made on two devices are combined.</p><p>1. <a href="https://github.com/settings/tokens/new?scopes=gist&description=Julias%20Garden" target="_blank" rel="noopener noreferrer">Make a sync key on GitHub ↗</a>. Leave only “gist” ticked and copy the key.<br>2. Paste it here, on each device.</p>' + field('Sync key', 'token', '', 'password', 'required autocomplete="off"') + '<small>The key is stored in this browser. The garden file is unlisted, but anyone who has its link could read it.</small><p id="syncNote" role="status"></p><button class="save">Connect</button>')
+  modal('Sync between devices', '<p>Your gardens are kept in a file on GitHub, so any device with the same key shows the same gardens. Changes made on two devices are combined.</p><p>1. <a href="https://github.com/settings/tokens/new?scopes=gist&description=Julias%20Garden" target="_blank" rel="noopener noreferrer">Make a sync key on GitHub ↗</a>. Leave only “gist” ticked and copy the key.<br>2. Paste it here, on each device.</p>' + field('Sync key', 'token', '', 'password', 'required autocomplete="off"') + '<small>The key is stored in this browser. The garden file is unlisted, but anyone who has its link could read it.</small><p id="syncNote" role="status"></p><button class="save">Connect</button>')
   form.onsubmit = async e => {
     e.preventDefault(); const note = $('#syncNote'), b = $('button.save', form), token = form.elements.token.value.trim(); b.disabled = true; note.textContent = 'Connecting…'
-    const choose = () => new Promise(done => { note.textContent = 'There’s already a shared garden. What should happen to the one on this device?'; const box = el('span'); note.after(box); control(box, 'Use the shared garden', () => done('replace')); control(box, 'Combine both', () => done('merge')); dlg.addEventListener('close', () => done(null), { once: true }) })
+    const choose = () => new Promise(done => { note.textContent = 'There are already shared gardens. What should happen to the ones on this device?'; const box = el('span'); note.after(box); control(box, 'Use the shared gardens', () => done('replace')); control(box, 'Combine both', () => done('merge')); dlg.addEventListener('close', () => done(null), { once: true }) })
     try { if (await Sync.connect(token, choose)) { dlg.close(); toast('Connected. This garden now syncs.') } } catch (err) { note.textContent = /HTTP|fetch|abort|time/i.test(err.message) ? 'Couldn’t reach GitHub. Check the connection and try again.' : err.message }
     b.disabled = false
   }
@@ -517,7 +663,7 @@ function syncDialog() {
 const linkUp = {
   doc: () => doc, status, fresh: () => fresh,
   receive(theirs) { if (busy() || pending) return false; adopt(theirs); return true },
-  join(theirs, how) { if (how === 'replace') { if (!fresh) store.set(DAMAGED + ':before-sync', JSON.stringify(doc)); doc = structuredClone(theirs) } else doc = Core.merge(doc, theirs); past = []; future = []; selected = null; lastRaw = store.get(KEY); if (!doc.seasons[year]) year = Object.keys(doc.seasons).sort().at(-1); persist(); render() }
+  join(theirs, how) { if (how === 'replace') { if (!fresh) store.set(DAMAGED + ':before-sync', JSON.stringify(doc)); doc = structuredClone(theirs) } else doc = Core.merge(doc, theirs); past = []; future = []; selected = null; lastRaw = store.get(KEY); settle(); persist(); render() }
 }
 
 /* ---------- typed commands ---------- */
@@ -533,13 +679,14 @@ function target(name, ok = () => true) {
 }
 function execute(s) {
   s = s.trim().replace(/[.!]$/, '')
-  let m = s.match(/^(?:show |open |go to )?(this week|garden|calendar|plants|journal|list)$/i), a
-  if (m) { const p = m[1].toLowerCase(); if (p === 'list') listView = true; if (p === 'plants') browse(); else go(p === 'list' ? 'Calendar' : p === 'this week' ? 'This week' : p[0].toUpperCase() + p.slice(1)); return 'Opened ' + p }
+  let m = s.match(/^(?:show |open |go to )?(garden|schedule|timeline|calendar|to do|plants|journal)$/i), a
+  if (m) { const p = m[1].toLowerCase(), v = { timeline: 'Timeline', calendar: 'Month', 'to do': 'To do' }[p]; if (v) sched = v; if (p === 'plants') browse(); else go(v ? 'Schedule' : p[0].toUpperCase() + p.slice(1)); return 'Opened ' + p }
+  if (m = s.match(/^(?:show|open|go to|switch to) (?:the )?(.+)$/i)) { const hit = order().find(([, g]) => Plants.lower(g.settings.name) === Plants.lower(m[1])); if (!hit) throw Error('There’s no garden called ' + m[1] + '.'); visit(hit[0]); go('Garden'); return 'Opened ' + hit[1].settings.name }
   if (m = s.match(/^(add|create|draw|make|resize)(?: a)?\s+(?:bed\s+)?(?:(.*?)\s+to\s+)?(\d+(?:\.\d+)?)\s*(?:ft|feet|')?\s*(?:x|×|by)\s*(\d+(?:\.\d+)?)\s*(?:ft|feet|')?(?:\s*bed)?(?:\s+(?:called |named )?(.+))?$/i)) {
     const w = +m[3] * FT, h = +m[4] * FT
-    if (w < 5 || h < 5 || w > WIDTH || h > HEIGHT) throw Error('Use a size between 0.25 × 0.25 and 50 × 24 ft.')
+    if (w < 5 || h < 5 || w > W() || h > H()) throw Error('Use a size between 0.25 × 0.25 and ' + garden().settings.w + ' × ' + garden().settings.h + ' ft.')
     if (m[1].toLowerCase() === 'resize') { const name = m[2] === 'bed' ? '' : m[2]; a = target(name && !items().some(o => Plants.lower(o.name) === Plants.lower(name)) && items().some(o => Plants.lower(o.name) === 'bed ' + Plants.lower(name)) ? 'Bed ' + name : name, isBed); change(() => reshape(a, a.x, a.y, w, h)) } else {
-      let spot; outer: for (let y = h / 2; y <= HEIGHT - h / 2; y += 10) for (let x = w / 2; x <= WIDTH - w / 2; x += 10) if (!items().some(o => !o.kind && Math.abs(o.x - x) < (o.w + w) / 2 + 8 && Math.abs(o.y - y) < (o.h + h) / 2 + 8)) { spot = [x, y]; break outer }
+      let spot; outer: for (let y = h / 2 + 10; y <= H() - h / 2; y += 10) for (let x = w / 2 + 10; x <= W() - w / 2; x += 10) if (!items().some(o => !o.kind && Math.abs(o.x - x) < (o.w + w) / 2 + 8 && Math.abs(o.y - y) < (o.h + h) / 2 + 8)) { spot = [x, y]; break outer }
       if (!spot) throw Error('There’s no open space that size. Draw the bed where you want it.')
       change(() => { a = addBed(...spot, w, h, m[5]) })
     }
@@ -547,7 +694,8 @@ function execute(s) {
   else if (m = s.match(/^(?:remove|delete)(?: (?:the )?(.+))?$/i)) { erase(target(m[1])); return '' }
   else if (m = s.match(/^(plant|sow|harvest|pick)(?: (.+?))? on (.+)$/i)) {
     a = target(m[2], grows); let k = m[3].trim(); if (!Core.isDate(k)) { const d = new Date(/\d{4}/.test(k) ? k : k + ', ' + year); if (isNaN(d)) throw Error('Try a date like June 15.'); k = Core.key(d) }
-    change(() => { a[/plant|sow/i.test(m[1]) ? 'sow' : 'date'] = k }); selected = a.id; month = Core.day(k); month.setDate(1); listView = false; go('Calendar'); return a.name + ' is on the calendar for ' + pretty(k)
+    if (a.planted && /plant|sow/i.test(m[1])) throw Error(a.name + ' is already planted.')
+    change(() => Core.aim(a, garden(), year, /plant|sow/i.test(m[1]) ? 'out' : 'harvest', k)); locate(a); return a.name + ' is set for ' + pretty(k)
   } else if (m = s.match(/^(?:plant|add|sow) (?:(\d+|an?) )?(rows? of )?(.+?)(?: (?:in|into|to) (?:the )?(.+))?$/i)) {
     const b = target(m[4], isBed), p = Plants.match(m[3]) || { name: m[3] }, given = +m[1] || 0, row = !!m[2], rows = row ? given || 1 : 1, gap = Plants.gapMax(p) || 12
     if (given > 600 || rows > 40) throw Error('Choose up to 600 plants or 40 rows.')
@@ -561,7 +709,7 @@ function execute(s) {
     if (ys.length < rows) throw Error('There’s no open row in ' + b.name + '. Move a planting or draw the row yourself.')
     const n = row || !given ? Core.fits(b.w, gap) : given; ink = Looks.color(p)
     change(() => { for (const y of ys.slice(0, rows)) a = addPlant(b, b.x, y, b.w, th, n, { ...p, name: m[3][0].toUpperCase() + m[3].slice(1) }, { space: row || !given ? gap : b.w * 12 / FT / n }) })
-    locate(a); const c = Core.crowding(a, items()) || Core.crowding(b, items()); return c ? c.text : (rows > 1 ? rows + ' rows of ' : '') + n + ' ' + a.name.toLowerCase() + ' in ' + b.name
+    locate(a); const c = crowded(a) || crowded(b); return c ? c.text : (rows > 1 ? rows + ' rows of ' : '') + n + ' ' + a.name.toLowerCase() + ' in ' + b.name
   } else throw Error('That didn’t match a command. Try one of the examples.')
   locate(a); return a.name + ' is ready'
 }
@@ -600,10 +748,10 @@ function showPlant(p) {
   for (const b of cards.children) b.classList.toggle('sel', b.plant === p)
   info.replaceChildren(); info.scrollTop = 0
   const top = el('div', { className: 'top' }); top.innerHTML = Looks.thumb(p, 74) + '<h2>' + esc(p.name) + '</h2>'; info.append(top)
-  const rows = [], s = doc.settings, y = Math.max(+year, new Date().getFullYear()), add = (k, v) => v && rows.push([k, v])
+  const rows = [], s = garden().settings, y = Math.max(+year, new Date().getFullYear()), add = (k, v) => v && rows.push([k, v])
   for (const w of Core.windows(p, s, y)) add(w.label, pretty(w.from) + ' to ' + pretty(w.to))
-  if (!s.lastFrost && p.out) add('When', 'Set your frost dates to see this')
-  add('Spacing', p.gap && Plants.inches(p.gap)); add('Between rows', p.rows && Plants.inches(p.rows)); add('Ready in', p.days && p.days + ' days'); add('Planting depth', p.depth && p.depth + ' in'); add('Height', p.height && p.height + ' in'); add('Season', p.season); add('Light', p.cat === 1 || p.cat === 2 || p.part ? ['Full sun', 'Sun to part shade', 'Part shade'][p.part || 0] : ''); add('Sprouts in', p.sprout && 'about ' + p.sprout + ' days'); add('Family', p.family && p.family + (p.perennial ? '' : ', move beds each year')); add('Comes back', p.perennial && 'Yes, every year'); add('Botanical name', p.scientific)
+  if (!s.lastFrost && p.out) add('When', 'Set this garden’s frost dates to see this')
+  add('Spacing', p.gap && Plants.inches(p.gap)); add('Between rows', p.rows && Plants.inches(p.rows)); add('Ready in', p.days && p.days + ' days'); add('Planting depth', p.depth && p.depth + ' in'); add('Height', p.height && p.height + ' in'); add('Season', p.season); add('Light', p.cat === 1 || p.cat === 2 || p.part ? ['Full sun', 'Sun to part shade', 'Part shade'][p.part || 0] : ''); add('Sprouts in', p.gap && 'about ' + (p.germ || 10) + ' days'); add('Water', p.gap && 'about every ' + Math.max(1, Math.round((p.water || 6) * Core.SOIL[s.soil])) + ' days in ' + s.soil + ' soil'); add('Family', p.family && p.family + (p.perennial ? '' : ', move beds each year')); add('Comes back', p.perennial && 'Yes, every year'); add('Botanical name', p.scientific)
   const facts = el('div'); facts.innerHTML = rows.map(([k, v]) => '<div class="fact"><small>' + k + '</small><span>' + esc(v) + '</span></div>').join(''); info.append(facts)
   const act = el('div', { className: 'line', style: 'margin-top:12px' }); info.append(act)
   const use = how => { crop = p; spacing = Plants.gapMax(p) || 12; ink = Looks.color(p); placing = how; selected = null; setTool('Plant'); scrollTo(0, 0) }
@@ -613,14 +761,15 @@ function showPlant(p) {
   if (!p.gap) info.append(el('small', { textContent: 'There’s no spacing guide for this one. Check its packet and set the spacing before you plant a row.' }))
   if (p.photo && /^https:\/\/(static\.inaturalist\.org|inaturalist-open-data\.s3\.amazonaws\.com)\/photos\//.test(p.photo)) { const i = el('img', { className: 'photo', alt: p.name, referrerPolicy: 'no-referrer', src: p.photo }); i.onerror = () => i.remove(); info.append(i, el('small', { textContent: p.credit || '' })) }
   const link = (t, u) => info.append(el('a', { href: u, textContent: t + ' ↗', target: '_blank', rel: 'noopener noreferrer' }))
-  if (Plants.sources[p.src]) link(...Plants.sources[p.src]); if (p.cat === 0 && !p.custom && p.name !== 'Garlic') link(...Plants.sources.timing)
+  if (Plants.sources[p.src]) link(...Plants.sources[p.src]); if (p.cat === 0 && !p.custom && p.name !== 'Garlic') { link(...Plants.sources.timing); link(...Plants.sources.sprout); link(...Plants.sources.roots) }
+  if (p.rough) info.append(el('small', { textContent: 'Days to picking or bloom are a rough guide. The packet knows your variety.' }))
   if (!p.custom && !p.src && p.gap) info.append(el('small', { textContent: 'General garden guidance. Check the packet or plant tag for your variety.' }))
   if (p.taxon) link('iNaturalist', 'https://www.inaturalist.org/taxa/' + Number(p.taxon)); else if (!p.custom) control(act, 'Photos', () => { search.value = p.name; online() })
 }
 function ownPlant(c) {
   const g = c ? Plants.range(c.gap) : [12], likes = Plants.all.filter(p => p.look).sort((a, b) => a.name.localeCompare(b.name))
   modal(c ? 'Edit ' + c.name : 'My own plant', field('Name', 'name', c?.name ?? search.value, 'text', 'required maxlength="45"') + '<div class="pair">' + number('Inches apart', 'gap', g.at(-1), 400) + field('Days to harvest', 'days', c?.days ? Plants.range(c.days)[0] : '', 'number', 'min="1" max="400"') + '</div><label>Looks and grows most like<select name="like">' + likes.map(p => '<option value="' + p.id + '"' + (p.id === c?.like ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></label><small>Its planting time, plant family and drawing come from that plant.</small><p></p>', d => {
-    const l = likes.find(p => p.id === d.like), made = Core.cleanCustom({ id: c?.id || 'my-' + uid(), t: c?.t || 0, name: d.name, gap: String(+d.gap), days: d.days || undefined, like: l.id, family: l.family, perennial: l.perennial, out: l.out, how: l.how, start: l.start, fall: l.fall })
+    const l = likes.find(p => p.id === d.like), made = Core.cleanCustom({ id: c?.id || 'my-' + uid(), t: c?.t || 0, name: d.name, gap: String(+d.gap), days: d.days || undefined, like: l.id, family: l.family, perennial: l.perennial, out: l.out, how: l.how, start: l.start, fall: l.fall, long: l.long, germ: l.germ, water: l.water })
     doc.custom = doc.custom.filter(a => a.id !== made.id).concat(made); Plants.setCustom(doc.custom); drawn.clear(); search.value = made.name; category = -1; setTimeout(() => showCards(doc.custom.find(a => a.id === made.id)))
   })
 }
@@ -648,4 +797,3 @@ search.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); online() 
 
 load(); status(); shell()
 Sync.begin(linkUp); status()
-let wide0 = innerWidth; addEventListener('resize', () => { if (innerWidth !== wide0) { wide0 = innerWidth; if (page === 'Garden' && !drag) bedCards() } })
