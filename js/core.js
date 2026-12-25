@@ -2,7 +2,7 @@
    Scale: 20 units = 1 foot. */
 const Core = (() => {
 const P = typeof Plants !== 'undefined' ? Plants : require('./plants.js')
-const FT = 20, WIDTH = 1000, HEIGHT = 480
+const FT = 20, MAX = 200 * FT, SOIL = { sandy: .5, loam: 1, clay: 1.2 }
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n))
 const uid = () => crypto.randomUUID()
 const isPlant = o => !!o?.plant, isBed = o => o?.k === 6 && !o.plant && !o.kind
@@ -33,12 +33,15 @@ function cleanItem(o) {
   }
   if (!num(o.x) || !num(o.y)) return
   if (o.kind === 'Label') return { ...base, kind: 'Label', x: o.x, y: o.y, name: str(o.name, 140) || 'Note' }
-  if (o.kind || !Number.isInteger(o.k) || o.k < 0 || o.k > 6 || !(o.w > 0 && o.w <= WIDTH) || !(o.h > 0 && o.h <= HEIGHT)) return
+  if (o.kind || !Number.isInteger(o.k) || o.k < 0 || o.k > 6 || !(o.w > 0 && o.w <= MAX) || !(o.h > 0 && o.h <= MAX)) return
   const a = { ...base, k: o.k, x: o.x, y: o.y, w: o.w, h: o.h, name: str(o.name, 140) || 'Unnamed' }
   if (o.k < 3) { a.rows = clamp(Math.round(o.rows) || 1, 1, 40); a.gap = o.gap >= 1 ? o.gap : 12 }
   if (o.plant) Object.assign(a, { plant: true, n: clamp(Math.round(o.n) || 1, 1, 600), color: HEX.test(o.color) ? o.color : '#829250' })
   if (str(o.parent, 80)) a.parent = o.parent
   if (o.space > 0 && o.space <= 400) a.space = o.space
+  if (['seed', 'sow', 'plant'].includes(o.from)) a.from = o.from
+  if (o.fall) a.fall = true
+  for (const [k, max] of [['weeks', 20], ['germ', 60], ['mature', 400], ['water', 30]]) if (o[k] >= 1 && o[k] <= max) a[k] = Math.round(o[k])
   if ([0, 1, 2].includes(o.sprite)) a.sprite = o.sprite
   if (str(o.look)) a.look = str(o.look, 80)
   if (str(o.notes)) a.notes = str(o.notes)
@@ -62,6 +65,8 @@ function cleanCustom(c) {
   if (GAP.test(c.days)) a.days = c.days
   if (str(c.family)) a.family = str(c.family, 30)
   if (c.perennial) a.perennial = 1
+  if (c.long) a.long = 1
+  for (const k of ['germ', 'water']) if (c[k] >= 1 && c[k] <= 60) a[k] = Math.round(c[k])
   if (Array.isArray(c.out) && c.out.length === 2 && c.out.every(num)) a.out = c.out
   if (c.how === 'set') a.how = 'set'
   if (Array.isArray(c.start) && c.start.length === 2 && c.start.every(num)) a.start = c.start
@@ -76,21 +81,28 @@ function cleanSeason(s) {
   for (const o of items) if (o.parent && !beds.has(o.parent)) delete o.parent
   return { items, logs, gone: cleanGone(s.gone), lost: s.items.length - items.length + s.logs.length - logs.length }
 }
-const blank = () => ({ v: 2, seasons: {}, settings: { t: 0 }, custom: [], customGone: {} })
-/* Returns a safe copy of a saved garden, or null when it can't be read. `lost` counts entries that had to be dropped. */
-function clean(d) {
-  if (!d || d.v !== 2 || !d.seasons || typeof d.seasons !== 'object') return null
-  const out = blank(); let lost = 0
-  for (const [y, s] of Object.entries(d.seasons)) {
-    const c = /^\d{4}$/.test(y) && cleanSeason(s)
+const blank = () => ({ v: 3, gardens: {}, gone: {}, custom: [], customGone: {} })
+const newGarden = (name, settings = {}) => ({ settings: { t: 0, made: Date.now(), w: 50, h: 24, soil: 'loam', ...settings, name }, seasons: {} })
+const newSeason = () => ({ items: [], logs: [], gone: {} })
+function cleanGarden(g) {
+  if (!g || !g.seasons || typeof g.seasons !== 'object') return null
+  const s = g.settings || {}, out = { settings: { t: num(s.t) ? s.t : 0, made: num(s.made) ? s.made : 0, name: str(s.name, 45) || 'Home garden', w: s.w >= 4 && s.w <= 200 ? s.w : 50, h: s.h >= 4 && s.h <= 200 ? s.h : 24, soil: SOIL[s.soil] ? s.soil : 'loam' }, seasons: {} }; let lost = 0
+  for (const k of ['lastFrost', 'firstFrost']) if (isMonthDay(s[k])) out.settings[k] = s[k]
+  for (const [y, q] of Object.entries(g.seasons)) {
+    const c = /^\d{4}$/.test(y) && cleanSeason(q)
     if (!c) return null
     lost += c.lost; delete c.lost; out.seasons[y] = c
   }
-  const s = d.settings || {}
-  if (isMonthDay(s.lastFrost)) out.settings.lastFrost = s.lastFrost
-  if (isMonthDay(s.firstFrost)) out.settings.firstFrost = s.firstFrost
-  if (s.waterDays >= 1 && s.waterDays <= 30) out.settings.waterDays = Math.round(s.waterDays)
-  out.settings.t = num(s.t) ? s.t : 0
+  return { garden: out, lost }
+}
+/* Returns a safe copy of a saved garden book, or null when it can't be read. `lost` counts entries that had to be dropped.
+   Version 2 held a single garden, which becomes the one called "home" on every device. */
+function clean(d) {
+  if (d?.v === 2) d = { ...d, v: 3, gardens: { home: { settings: { ...d.settings, name: 'Home garden' }, seasons: d.seasons } } }
+  if (!d || d.v !== 3 || !d.gardens || typeof d.gardens !== 'object') return null
+  const out = blank(); let lost = 0
+  for (const [id, g] of Object.entries(d.gardens)) { const c = cleanGarden(g); if (!c) return null; lost += c.lost; out.gardens[id] = c.garden }
+  out.gone = cleanGone(d.gone)
   out.custom = (Array.isArray(d.custom) ? d.custom : []).map(cleanCustom).filter(Boolean)
   out.customGone = cleanGone(d.customGone)
   return { doc: out, lost }
@@ -104,7 +116,7 @@ function fromV1(d, today, fallback = +today.slice(0, 4)) {
   for (const o of s.items) if (o.sow && o.sow <= today && !o.planted) o.planted = o.sow
   const years = [...s.items.flatMap(o => [o.sow, o.date]), ...s.logs.map(l => l.date)].filter(Boolean).map(v => +v.slice(0, 4))
   const year = years.length ? Math.max(...years) : fallback, doc = blank()
-  doc.seasons[year] = s
+  doc.gardens.home = { settings: { t: 0, made: 0, name: 'Home garden', w: 50, h: 24, soil: 'loam' }, seasons: { [year]: s } }
   return { doc, year: String(year), lost }
 }
 /* Old picture beds become a plain bed with rows in it. */
@@ -126,7 +138,7 @@ function expand(s) {
 const sameItem = (a, b) => JSON.stringify(sortKeys({ ...a, t: 0 })) === JSON.stringify(sortKeys({ ...b, t: 0 }))
 function sortKeys(v) { return Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => [k, sortKeys(v[k])])) : v }
 const byId = (a, b) => a.id < b.id ? -1 : 1
-const canon = d => JSON.stringify(sortKeys({ ...d, custom: [...d.custom].sort(byId), seasons: Object.fromEntries(Object.entries(d.seasons).map(([y, s]) => [y, { ...s, items: [...s.items].sort(byId), logs: [...s.logs].sort(byId) }])) }))
+const canon = d => JSON.stringify(sortKeys({ ...d, custom: [...d.custom].sort(byId), gardens: Object.fromEntries(Object.entries(d.gardens).map(([id, g]) => [id, { ...g, seasons: Object.fromEntries(Object.entries(g.seasons).map(([y, s]) => [y, { ...s, items: [...s.items].sort(byId), logs: [...s.logs].sort(byId) }])) }])) }))
 const same = (a, b) => canon(a) === canon(b)
 function stampList(before, after, gone, now) {
   const old = new Map(before.map(o => [o.id, o]))
@@ -138,16 +150,23 @@ function stampList(before, after, gone, now) {
 }
 /* Marks what changed since the last save. */
 function stamp(before, after, now = Date.now()) {
-  for (const y of new Set([...Object.keys(before.seasons), ...Object.keys(after.seasons)])) {
-    const b = before.seasons[y] || { items: [], logs: [], gone: {} }, a = after.seasons[y] ??= { items: [], logs: [], gone: {} }
-    a.gone = { ...b.gone, ...a.gone }
-    stampList(b.items, a.items, a.gone, now); stampList(b.logs, a.logs, a.gone, now)
+  after.gone = { ...before.gone, ...after.gone }
+  for (const id in before.gardens) if (!after.gardens[id]) after.gone[id] = Math.max(now, latest(before.gardens[id]) + 1)
+  for (const id in after.gardens) {
+    const old = before.gardens[id], b = old || { settings: { t: 0 }, seasons: {} }, a = after.gardens[id]
+    for (const y of new Set([...Object.keys(b.seasons), ...Object.keys(a.seasons)])) {
+      const p = b.seasons[y] || newSeason(), q = a.seasons[y] ??= newSeason()
+      q.gone = { ...p.gone, ...q.gone }
+      stampList(p.items, q.items, q.gone, now); stampList(p.logs, q.logs, q.gone, now)
+    }
+    a.settings.t = old && sameItem(b.settings, a.settings) ? b.settings.t : Math.max(now, b.settings.t + 1, (after.gone[id] || 0) + 1)
+    delete after.gone[id]
   }
   after.customGone = { ...before.customGone, ...after.customGone }
   stampList(before.custom, after.custom, after.customGone, now)
-  after.settings.t = sameItem(before.settings, after.settings) ? before.settings.t : Math.max(now, before.settings.t + 1)
   return after
 }
+const latest = g => Math.max(g.settings.t, ...Object.values(g.seasons).flatMap(s => [...s.items.map(o => o.t), ...s.logs.map(o => o.t), ...Object.values(s.gone)]))
 function mergeList(a, b, gone) {
   const m = new Map(a.map(o => [o.id, o]))
   for (const o of b) { const p = m.get(o.id); if (!p || o.t > p.t || o.t === p.t && canonItem(o) > canonItem(p)) m.set(o.id, o) }
@@ -155,18 +174,27 @@ function mergeList(a, b, gone) {
 }
 const canonItem = o => JSON.stringify(sortKeys(o))
 const mergeGone = (a, b) => { const g = { ...a }; for (const id in b) g[id] = Math.max(g[id] || 0, b[id]); return g }
-function merge(a, b) {
-  const out = blank()
+const newer = (a, b) => b.t > a.t || b.t === a.t && canonItem(b) > canonItem(a) ? b : a
+function mergeGarden(a, b) {
+  const out = { settings: newer(a.settings, b.settings), seasons: {} }
   for (const y of new Set([...Object.keys(a.seasons), ...Object.keys(b.seasons)])) {
-    const e = { items: [], logs: [], gone: {} }, p = a.seasons[y] || e, q = b.seasons[y] || e, gone = mergeGone(p.gone, q.gone)
+    const p = a.seasons[y] || newSeason(), q = b.seasons[y] || newSeason(), gone = mergeGone(p.gone, q.gone)
     const items = mergeList(p.items, q.items, gone), beds = new Set(items.filter(isBed).map(o => o.id))
-    out.seasons[y] = { items: items.map(o => o.parent && !beds.has(o.parent) ? (({ parent, ...r }) => r)(o) : o), logs: mergeList(p.logs, q.logs, gone), gone }
-    for (const o of [...out.seasons[y].items, ...out.seasons[y].logs]) delete gone[o.id]
+    const s = out.seasons[y] = { items: items.map(o => o.parent && !beds.has(o.parent) ? (({ parent, ...r }) => r)(o) : o), logs: mergeList(p.logs, q.logs, gone), gone }
+    for (const o of [...s.items, ...s.logs]) delete gone[o.id]
+  }
+  return out
+}
+function merge(a, b) {
+  const out = blank(); out.gone = mergeGone(a.gone, b.gone)
+  for (const id of new Set([...Object.keys(a.gardens), ...Object.keys(b.gardens)])) {
+    const p = a.gardens[id], q = b.gardens[id], g = p && q ? mergeGarden(p, q) : p || q
+    if (out.gone[id] >= latest(g)) continue
+    out.gardens[id] = g; delete out.gone[id]
   }
   out.customGone = mergeGone(a.customGone, b.customGone)
   out.custom = mergeList(a.custom, b.custom, out.customGone)
   for (const o of out.custom) delete out.customGone[o.id]
-  out.settings = structuredClone(b.settings.t > a.settings.t || b.settings.t === a.settings.t && canonItem(b.settings) > canonItem(a.settings) ? b.settings : a.settings)
   return structuredClone(out)
 }
 
@@ -188,13 +216,18 @@ function refit(o, oldLength) {
   o.n = fits(Math.max(o.w, o.h), inches)
 }
 const kids = (items, b) => items.filter(o => isPlant(o) && o.parent === b.id && !o.over)
-function crowding(o, items) {
+/* The most ground a bed needs at any one time, so an early crop and a late one can share it. */
+function peak(bed, items, g, year) {
+  const list = kids(items, bed).map(a => { const p = g && plan(a, g, year); return { need: a.n * (P.gapMin(guide(a)) || 0) ** 2 / 144, from: p?.out || '', to: p?.end || '9999' } })
+  return Math.max(0, ...list.map(a => list.filter(b => b.from <= a.from && b.to > a.from).reduce((s, b) => s + b.need, 0)))
+}
+function crowding(o, items, g, year) {
   if (isPlant(o) && !o.over) {
     const p = guide(o), min = P.gapMin(p), got = lengthIn(o) / o.n
     if (min && o.n > 1 && got < min * .8) return { text: 'Too close: ' + got.toFixed(got < 10 ? 1 : 0) + ' in apart, ' + p.name + ' needs ' + P.inches(p.gap), room: fits(Math.max(o.w, o.h), min) }
   }
   if (isBed(o)) {
-    const area = o.w * o.h / FT ** 2, need = kids(items, o).reduce((s, a) => s + a.n * (P.gapMin(guide(a)) || 0) ** 2 / 144, 0)
+    const area = o.w * o.h / FT ** 2, need = peak(o, items, g, year)
     if (need > area * 1.15) return { text: 'Too full: these plants want about ' + Math.ceil(need) + ' sq ft and the bed has ' + +area.toFixed(1) }
   }
 }
@@ -210,12 +243,48 @@ function windows(p, s, year) {
   if (first && p.fall) out.push({ kind: 'fall', label: p.out ? 'Plant again for fall' : 'Plant in fall', from: wk(first, -p.fall[0]), to: wk(first, -p.fall[1]) })
   return out
 }
-function harvestOf(o) {
-  if (o.date) return [o.date, o.date]
-  const p = guide(o), from = o.planted || o.sow
-  if (!from || !p?.days || isPlant(o) && p.perennial) return
-  const [a, b = a] = P.range(p.days)
-  return [plusDays(from, a), plusDays(from, b)]
+const mid = v => Math.round((v[0] + v.at(-1)) / 2)
+/* Everything about one planting's year, worked out from its planting date.
+   With no date of its own, it takes the first good day the frost dates allow. */
+function plan(o, g, year) {
+  const p = guide(o) || {}, s = g.settings, first = s.firstFrost && inYear(s.firstFrost, year)
+  const from = o.from || (p.how === 'set' ? p.start ? 'seed' : 'plant' : p.fall && !p.out ? 'plant' : 'sow')
+  const weeks = o.weeks || mid(p.start || [6]), germ = o.germ || p.germ || 10, water = o.water || Math.max(1, Math.round((p.water || 6) * SOIL[s.soil || 'loam']))
+  const canFall = !!(p.out && p.fall), fall = !!p.fall && (!p.out || !!o.fall)
+  const window = windows(p, s, +year).find(w => w.kind === (fall ? 'fall' : 'out')), out = o.planted || o.sow || window?.from
+  const r = { p, from, weeks, germ, water, fall, canFall, window, out, auto: !o.planted && !o.sow, days: o.mature ? [o.mature, o.mature] : p.days && !p.perennial ? [P.range(p.days)[0], P.range(p.days).at(-1)] : null }
+  if (!out) return o.date ? { ...r, harvest: [o.date, o.date] } : r
+  if (from !== 'plant') { r.start = from === 'seed' ? plusDays(out, -weeks * 7) : out; r.sprout = plusDays(r.start, germ) }
+  if (r.days) { r.shift = from === 'sow' && p.how === 'set' ? mid(p.start || [0]) * 7 : from === 'seed' && p.how !== 'set' && p.start ? -weeks * 7 : 0; r.harvest = r.days.map(d => plusDays(out, Math.max(14, d + r.shift))) }
+  if (o.date) r.harvest = [o.date, o.date]
+  if (o.over) r.end = o.over
+  else if (r.harvest && !p.perennial) r.end = p.long ? first && first > r.harvest[1] ? first : plusDays(r.harvest[1], first ? 0 : 60) : plusDays(r.harvest[1], 14)
+  const tender = !fall && p.out?.[0] >= 0
+  if (window) {
+    const early = between(out, window.from), late = between(window.to, out), span = n => n > 13 ? Math.round(n / 7) + ' weeks' : n + (n > 1 ? ' days' : ' day')
+    r.good = early <= 0 && late <= 0
+    r.word = early > 0 ? span(early) + ' before the usual time.' + (tender ? ' A late frost could catch it.' : ' The soil may still be cold.') : late > 0 ? span(late) + ' after the usual time.' : early === 0 ? 'The first good day for it.' : 'A good time to plant.'
+    if (tender && first && r.harvest && r.harvest[0] > first) { r.good = false; r.word += ' Frost usually comes before it’s ready.' }
+  }
+  return r
+}
+const harvestOf = (o, g, year) => plan(o, g, year).harvest
+/* Moves the planting date so that one of the dates it leads to lands on `date`. */
+function aim(o, g, year, which, date) {
+  const r = plan(o, g, year), at = { start: r.start, out: r.out, harvest: r.harvest?.[0] }[which]
+  if (r.p.perennial && which === 'harvest' || !r.out || !at) { if (which === 'harvest') o.date = date; else o.sow = which === 'start' ? plusDays(date, r.from === 'seed' ? r.weeks * 7 : 0) : date; return }
+  delete o.date
+  const now = plan(o, g, year), real = which === 'harvest' ? now.harvest?.[0] || at : at
+  o.sow = plusDays(now.out, between(real, date))
+}
+/* How a planting looks on a given day: not yet, growing (0 to 1), ripe or done. */
+function stage(o, g, year, date) {
+  const r = plan(o, g, year)
+  if (!r.out) return { is: 'growing', size: 1 }
+  if (date < r.out) return { is: 'before' }
+  if (r.end && date > r.end) return { is: 'done' }
+  if (!r.harvest || r.p.perennial) return { is: 'growing', size: 1 }
+  return date >= r.harvest[0] ? { is: 'ripe', size: 1 } : { is: 'growing', size: between(r.out, date) / Math.max(1, between(r.out, r.harvest[0])) }
 }
 /* Watering a bed counts for everything in it. */
 function lastWater(o, season) {
@@ -223,31 +292,29 @@ function lastWater(o, season) {
   return dates.sort().at(-1)
 }
 const pretty = s => day(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-function week(doc, year, today) {
-  const season = doc.seasons[year], s = doc.settings, now = [], soon = []
+function week(g, year, today) {
+  const season = g.seasons[year], s = g.settings, now = [], soon = []
   const where = o => season.items.find(b => b.id === o.parent)?.name
   const push = (t, from, to) => {
     if (from <= plusDays(today, 7)) now.push({ ...t, late: !!to && to < today, from, to }); else if (from <= plusDays(today, 120)) soon.push({ ...t, from, to })
   }
   for (const o of season.items.filter(grows)) {
     if (o.over) continue
-    const p = guide(o), id = o.id, name = o.name + (where(o) ? ' in ' + where(o) : '')
-    if (!o.planted && isPlant(o)) {
-      if (o.sow) push({ type: 'plant', id, title: 'Plant ' + name, note: o.sow < today ? 'Planned for ' + pretty(o.sow) : 'Planned' }, o.sow, o.sow)
-      const ws = windows(p, s, +year), out = ws.find(w => w.kind !== 'start' && w.to >= today) || ws.findLast(w => w.kind !== 'start')
-      const start = ws.find(w => w.kind === 'start')
-      if (start && !o.seeded && start.to >= today && !(o.sow && o.sow <= start.from)) push({ type: 'seed', id, title: 'Start seeds indoors: ' + o.name, note: 'Best ' + pretty(start.from) + ' to ' + pretty(start.to) }, start.from, start.to)
-      if (!o.sow && out) push({ type: 'plant', id, title: (out.label.startsWith('Sow') ? 'Sow ' : 'Plant ') + name, note: out.to < today ? 'The usual window closed ' + pretty(out.to) : 'Best ' + pretty(out.from) + ' to ' + pretty(out.to) }, out.from, out.to)
+    const r = plan(o, g, year), id = o.id, name = o.name + (where(o) ? ' in ' + where(o) : ''), why = r.auto ? 'Suggested for ' : 'Planned for '
+    if (!o.planted && isPlant(o) && r.out) {
+      const slack = r.auto && r.window ? r.window.to : r.out
+      if (r.from === 'seed' && !o.seeded && slack >= today) push({ type: 'seed', id, title: 'Start seeds indoors: ' + o.name, note: why + pretty(r.start) }, r.start, plusDays(r.start, between(r.out, slack)))
+      push({ type: 'plant', id, title: (r.from === 'sow' ? 'Sow ' : 'Plant ') + name, note: why + pretty(r.out) }, r.out, slack)
     }
-    const h = (o.planted || !isPlant(o)) && harvestOf(o)
-    if (h) push({ type: 'harvest', id, title: 'Check ' + name, note: 'Should be ready about ' + pretty(h[0]) + (h[1] !== h[0] ? ' to ' + pretty(h[1]) : '') }, h[0])
+    if (r.harvest && (o.planted || !isPlant(o))) push({ type: 'harvest', id, title: 'Check ' + name, note: 'Should be ready about ' + pretty(r.harvest[0]) + (r.harvest[1] !== r.harvest[0] ? ' to ' + pretty(r.harvest[1]) : '') }, r.harvest[0])
   }
   const growing = (!s.lastFrost || today >= plusDays(inYear(s.lastFrost, +year), -28)) && (!s.firstFrost || today <= inYear(s.firstFrost, +year)) && today.slice(0, 4) === String(year)
-  if (growing) for (const b of season.items) {
+  /* Watering reminders are only for people who log their watering. */
+  if (growing && season.logs.some(l => l.mode === 'Water')) for (const b of season.items) {
     const live = isBed(b) ? kids(season.items, b).filter(o => o.planted) : isPlant(b) && !b.parent && b.planted && !b.over ? [b] : []
     if (!live.length) continue
     const last = lastWater(b, season) || live.map(o => lastWater(o, season)).filter(Boolean).sort().at(-1), ago = last ? between(last, today) : null
-    if (ago === null || ago >= (s.waterDays || 3)) now.push({ type: 'water', id: b.id, title: 'Water ' + b.name, note: ago === null ? 'Nothing logged yet' : 'Last watered ' + ago + ' days ago. Skip it if it has rained.', from: today })
+    if (ago === null || ago >= Math.min(...live.map(o => plan(o, g, year).water))) now.push({ type: 'water', id: b.id, title: 'Water ' + b.name, note: ago === null ? 'Nothing logged yet' : 'Last watered ' + ago + ' days ago. Skip it if it has rained.', from: today })
   }
   const order = { harvest: 0, plant: 1, seed: 2, water: 3 }
   now.sort((a, b) => b.late - a.late || order[a.type] - order[b.type] || (a.from < b.from ? -1 : 1))
@@ -261,44 +328,47 @@ function week(doc, year, today) {
 }
 
 /* ---------- seasons ---------- */
-function nextSeason(doc, from, to) {
-  const s = structuredClone(doc.seasons[from]), items = []
+function nextSeason(g, from, to, plantings) {
+  const s = structuredClone(g.seasons[from]), items = [], move = +to - +from
   for (const o of s.items) {
-    if (o.kind === 'Measure' || isPlant(o) && (o.over || !guide(o)?.perennial)) continue
+    if (o.kind === 'Measure' || isPlant(o) && !guide(o)?.perennial && !plantings || isPlant(o) && o.over && guide(o)?.perennial) continue
+    const sow = o.sow
     for (const d of ['sow', 'date', 'over', 'seeded']) delete o[d]
+    if (isPlant(o) && !guide(o)?.perennial) { delete o.planted; if (sow) o.sow = inYear(sow.slice(5), +sow.slice(0, 4) + move) }
     items.push(o)
   }
-  return doc.seasons[to] = { items, logs: [], gone: {} }
+  return g.seasons[to] = { items, logs: [], gone: {} }
 }
 /* Same plant family in the same bed within three years. */
-function rotation(doc, year, o) {
+function rotation(g, year, o) {
   const p = guide(o)
   if (!isPlant(o) || !o.parent || !p?.family || p.perennial) return
   for (let y = +year - 1; y >= +year - 3; y--) {
-    const old = doc.seasons[y]?.items.find(a => isPlant(a) && a.parent === o.parent && guide(a)?.family === p.family)
+    const old = g.seasons[y]?.items.find(a => isPlant(a) && a.parent === o.parent && guide(a)?.family === p.family)
     if (old) return { year: y, name: old.name, family: p.family }
   }
 }
-function harvests(doc) {
-  const rows = new Map(), years = Object.keys(doc.seasons).sort()
-  for (const y of years) for (const l of doc.seasons[y].logs) if (l.mode === 'Harvest') {
+function harvests(g) {
+  const rows = new Map(), years = Object.keys(g.seasons).sort()
+  for (const y of years) for (const l of g.seasons[y].logs) if (l.mode === 'Harvest') {
     const weight = ['lb', 'oz', 'kg'].includes(l.unit), unit = weight ? 'lb' : l.unit, k = P.lower(l.name) + '|' + unit
     if (!rows.has(k)) rows.set(k, { name: l.name, unit, by: {} })
     const r = rows.get(k); r.by[y] = (r.by[y] || 0) + l.qty * (l.unit === 'oz' ? 1 / 16 : l.unit === 'kg' ? 2.20462 : 1)
   }
   return { years, rows: [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)) }
 }
-function calendarFile(doc, year, stampText) {
-  const esc = v => String(v).replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n'), out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Julias Garden//EN', 'CALSCALE:GREGORIAN'], s = doc.seasons[year]
+function calendarFile(g, year, stampText) {
+  const esc = v => String(v).replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n'), out = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Julias Garden//EN', 'CALSCALE:GREGORIAN'], s = g.seasons[year]
   const add = (id, date, title) => out.push('BEGIN:VEVENT', 'UID:' + id + '@julias-garden', 'DTSTAMP:' + stampText, 'DTSTART;VALUE=DATE:' + date.replaceAll('-', ''), 'DTEND;VALUE=DATE:' + plusDays(date, 1).replaceAll('-', ''), 'SUMMARY:' + esc(title), 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc(title), 'TRIGGER:PT8H', 'END:VALARM', 'END:VEVENT')
   for (const o of s.items.filter(grows)) {
     if (o.over) continue
     const place = s.items.find(b => b.id === o.parent)?.name, name = o.name + (place ? ' (' + place + ')' : '')
-    if (o.sow && !o.planted) add(o.id + '-plant', o.sow, 'Plant ' + name)
-    const h = harvestOf(o); if (h) add(o.id + '-harvest', h[0], 'Harvest ' + name)
+    const r = plan(o, g, year), h = r.harvest
+    if (isPlant(o) && !o.planted && r.out) { if (r.from === 'seed') add(o.id + '-seed', r.start, 'Start seeds indoors: ' + o.name); add(o.id + '-plant', r.out, (r.from === 'sow' ? 'Sow ' : 'Plant ') + name) }
+    if (h) add(o.id + '-harvest', h[0], 'Harvest ' + name)
   }
   return out.concat('END:VCALENDAR', '').join('\r\n')
 }
-return { FT, WIDTH, HEIGHT, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, lengthIn, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
+return { FT, SOIL, newGarden, newSeason, plan, aim, stage, peak, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, lengthIn, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
 })()
 if (typeof module !== 'undefined') module.exports = Core

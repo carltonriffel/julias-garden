@@ -5,18 +5,22 @@ A watercolor garden planner: draw beds to scale, plant them at the right spacing
 Open `index.html`, or use the GitHub Pages site. There is nothing to build, but the folders have to stay together.
 
 ## Pages
-- **This week**: what to start, plant, water and pick, counted from your frost dates.
-- **Garden**: the map. Choose a season at the top. “Start next year” keeps beds, trees and perennials.
-- **Calendar**: a month view, or a list for editing dates and counts.
+- **Garden**: the map, with a panel for whatever is selected. Change the spacing, planting date or harvest date and everything linked to it follows. The slider under the map shows the garden on any day of the year.
+- **Schedule**: a timeline of every planting (drag a bar to move it), a month view, and a to-do list.
 - **Plants**: spacing and timing guides. Add your own plants here too.
 - **Journal**: watering and harvests, with totals by year.
+
+Switch gardens and seasons at the top. Each garden has its own size, soil and frost dates.
+
+## How dates are worked out
+`plan()` in `js/core.js` starts from a planting date: the one chosen, or the first good day after the garden's last frost. Seed starting, sprouting, harvest and the day the bed is free are counted from it. Setting any of those moves the planting date instead. Watering comes from root depth and soil.
 
 Press ⌘K or `/` to type a command, such as `Add 2 rows of carrots in Kitchen`. On the map, Tab reaches each item and the arrow keys move it.
 
 ## Where the garden is saved
-In the browser, under `gardenbook:v2`. The first version’s data (`gardenbook:v1`) is copied across once and never changed.
+In the browser, under `gardenbook:v3`. Data from earlier versions (`v1`, `v2`) is copied across once and never changed.
 
-To share a garden between devices, open Menu → Sync between devices. It uses one secret gist and a GitHub token with only the `gist` permission. The token is kept in the browser’s storage, which every site on the same `github.io` address can read. A secret gist is unlisted, not private: anyone with its link can read it.
+To share gardens between devices, open Menu → Sync between devices. It uses one secret gist and a GitHub token with only the `gist` permission. The token is kept in the browser’s storage, which every site on the same `github.io` address can read. A secret gist is unlisted, not private: anyone with its link can read it.
 
 ## Code
 - `js/plants.js`: plant data and name matching
