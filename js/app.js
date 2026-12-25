@@ -12,7 +12,8 @@ const paths = {
   Undo: 'M4 10h10a6 6 0 0 1 0 12M10 4l-6 6 6 6', Redo: 'M20 10H10a6 6 0 0 0 0 12M14 4l6 6-6 6', Menu: 'M4 5h16M4 12h16M4 19h16'
 }
 paths.Plant = paths.Plants
-const icon = n => n === 'Tree' ? '<img alt="" src="art/tree.webp">' : '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="' + paths[n] + '"/></svg>'
+paths.Build = 'M4 21V8l2-3 2 3v13M10 21V8l2-3 2 3v13M16 21V8l2-3 2 3v13M2 11h20M2 17h20'; paths.Ground = 'M21 3l-9 9M13.500 10.500l2 2-3 3-4-4 3-3zM8.500 11.500C4 12 5 17 2 20c4 1 9 0 10.500-4.500'
+const icon = n => '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="' + paths[n] + '"/></svg>'
 function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e }
 function control(p, text, fn, on = false, cls = '') { const b = el('button', { type: 'button', textContent: text, onclick: fn, className: cls }); if (on) { b.classList.add('on'); b.ariaPressed = 'true' } p.append(b); return b }
 function iconButton(p, name, fn, on, words = true) { const b = el('button', { type: 'button', title: name, ariaLabel: name, onclick: fn, className: on ? 'on' : '' }); b.innerHTML = icon(name) + (words ? '<span>' + name + '</span>' : ''); p.append(b); return b }
@@ -36,7 +37,7 @@ const store = { get: k => { try { return localStorage.getItem(k) } catch { retur
 let doc, saved, lastRaw = null, gid, year, fresh = false, unsaved = false, pending, past = [], future = []
 const planYear = () => new Date().getFullYear() + (new Date().getMonth() > 9 ? 1 : 0)
 const garden = () => doc.gardens[gid], season = () => garden().seasons[year], items = () => season().items
-const W = () => garden().settings.w * FT, H = () => garden().settings.h * FT, U = () => clamp(Math.max(W() / 1000, H() / 480), .25, 4)
+const W = () => garden().settings.w * FT, H = () => garden().settings.h * FT, U = () => clamp(cam?.s || 1, .05, 2.4)
 const order = () => Object.entries(doc.gardens).sort((a, b) => a[1].settings.made - b[1].settings.made || (a[0] < b[0] ? -1 : 1)), years = () => Object.keys(garden().seasons).sort()
 const plan = o => Core.plan(o, garden(), year), crowded = o => Core.crowding(o, items(), garden(), year)
 /* Lands on a garden and year that exist, after anything that could have removed them. */
@@ -135,12 +136,13 @@ function importFile() {
 
 /* ---------- pages ---------- */
 const pages = { Garden: '#bdd0ae', Schedule: '#eacfa2', Plants: '#ebc1b6', Journal: '#d5c7dd' }
-let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, zoom = 1, crop = null, spacing = 12, ink = '#829250', placing = 'Row', find = '', into = null, decor = 'Apple', view = null, sched = 'Timeline', month
+let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, cam = null, roamed = false, crop = null, spacing = 12, ink = '#829250', placing = 'Row', find = '', into = null, decor = { kind: 'Fence', style: 'sticks' }, brush = 'grass', brushes = {}, freehand = false, view = null, sched = 'Timeline', month
 const sel = () => by(selected)
 function go(p) { page = p; shell(); scrollTo(0, 0) }
 function setTool(t) { into = t === 'Plant' && isBed(sel()) ? selected : null; if (t === 'Plant') { selected = null; if (into) crop = null } tool = t; page = 'Garden'; shell() }
-const tools = ['Move', 'Bed', 'Plant', 'Tree', 'Path', 'More'], extras = { Label: 'Label', Measure: 'Measure', Pencil: 'Pencil', Line: 'Drip line', Erase: 'Erase', Water: 'Log water', Harvest: 'Log harvest' }
-const active = () => tool === 'More' ? extra : tool
+const tools = ['Move', 'Bed', 'Plant', 'Build', 'Ground', 'More'], extras = { Label: 'Label', Measure: 'Measure', Pencil: 'Pencil', Line: 'Drip line', Erase: 'Erase', Water: 'Log water', Harvest: 'Log harvest' }
+const active = () => ({ More: extra, Build: decor.kind, Ground: 'Path' })[tool] || tool
+const kindName = o => o.kind === 'Fence' ? ({ hedge: 'Living hedge', wire: 'Wire fence' })[o.style] || (Scenery.fences[o.style] || '') + ' fence' : o.kind === 'Edging' ? (Scenery.edgings[o.style] || '') + ' edging' : o.kind === 'Path' ? (Scenery.grounds[o.style] || Scenery.grounds.path).name : extras[o.kind] || o.kind
 function shell() {
   const nav = $('nav'), foot = $('footer'); nav.replaceChildren(); foot.replaceChildren()
   for (const [p, c] of Object.entries(pages)) { const b = iconButton(nav, p, () => { if (p === 'Plants') browse(); else go(p) }, page === p); b.style.setProperty('--paper', c); if (page === p) b.setAttribute('aria-current', 'page') }
@@ -153,17 +155,16 @@ function render() {
   g.replaceChildren(...order().map(([id, a]) => new Option(a.settings.name, id)), new Option('＋ New garden…', 'new')); g.value = gid
   s.replaceChildren(...list.map(y => new Option(y, y)), new Option('Start ' + (+list.at(-1) + 1) + '…', 'new')); s.value = year
   $('#undo').disabled = !past.length; $('#redo').disabled = !future.length
-  document.documentElement.style.setProperty('--ar', W() / (H() + 30 * U())); document.documentElement.style.setProperty('--u', U())
   if (page === 'Garden') { inspect(); drawMap(); season_() } else if (page !== 'Plants') ({ Schedule: schedulePage, Journal: journalPage })[page]()
 }
 $('#season').onchange = e => { if (e.target.value === 'new') { e.target.value = year; startSeason() } else { year = e.target.value; month = null; selected = null; remember(); render() } }
-function visit(id) { gid = id; settle(id); selected = null; view = null; month = null; zoom = 1; map.style.setProperty('--z', 1); remember(); if (page === 'Plants') shell(); else render() }
+function visit(id) { gid = id; settle(id); selected = null; view = null; month = null; cam = null; remember(); if (page === 'Plants') shell(); else render() }
 $('#which').onchange = e => { if (e.target.value === 'new') { e.target.value = gid; addGarden() } else visit(e.target.value) }
 function addGarden() {
   const s = garden().settings
-  modal('New garden', field('Name', 'name', '', 'text', 'required maxlength="45" placeholder="Front yard, patio, Mom’s…"') + '<div class="pair">' + number('Width in feet', 'w', 20, 200, 4) + number('Depth in feet', 'h', 12, 200, 4) + '</div>' + (s.lastFrost || s.firstFrost ? '<label class="check"><input type="checkbox" name="near" checked> Same frost dates as ' + esc(s.name) + '</label>' : ''), d => {
+  modal('New garden', field('Name', 'name', '', 'text', 'required maxlength="45" placeholder="Front yard, patio, Mom’s…"') + '<div class="pair">' + number('Rough width in feet', 'w', 20, 200, 4) + number('Rough depth in feet', 'h', 12, 200, 4) + '</div><small>Only sets the first view. You can plan beyond it.</small>' + (s.lastFrost || s.firstFrost ? '<label class="check"><input type="checkbox" name="near" checked> Same frost dates as ' + esc(s.name) + '</label>' : ''), d => {
     const id = uid(), g = Core.newGarden(d.name.trim() || 'New garden', { w: +d.w, h: +d.h }); if (d.near) for (const k of ['lastFrost', 'firstFrost']) if (s[k]) g.settings[k] = s[k]
-    g.seasons[planYear()] = Core.newSeason(); doc.gardens[id] = g; page = 'Garden'; tool = 'Bed'; gid = id; year = String(planYear()); selected = null; view = null; remember(); setTimeout(shell)
+    g.seasons[planYear()] = Core.newSeason(); doc.gardens[id] = g; page = 'Garden'; tool = 'Bed'; gid = id; year = String(planYear()); selected = null; view = null; cam = null; remember(); setTimeout(shell)
   }, 'Create')
 }
 function startSeason() {
@@ -174,20 +175,25 @@ const span = $('#tools')
 iconButton(span, 'Undo', () => step(past, future), false, false).id = 'undo'; iconButton(span, 'Redo', () => step(future, past), false, false).id = 'redo'; iconButton(span, 'Menu', menu, false, false)
 
 /* ---------- moving and sizing ---------- */
+const FAR = 1000 * FT
 function bound(o) {
   const b = by(o.parent)
   if (b) { o.w = Math.min(o.w, b.w); o.h = Math.min(o.h, b.h); o.x = clamp(o.x, b.x - (b.w - o.w) / 2, b.x + (b.w - o.w) / 2); o.y = clamp(o.y, b.y - (b.h - o.h) / 2, b.y + (b.h - o.h) / 2) }
-  else { if (o.w) { o.w = Math.min(o.w, W()); o.h = Math.min(o.h, H()) } const w = o.w || 0, h = o.h || 0; o.x = clamp(o.x, w / 2, W() - w / 2); o.y = clamp(o.y, h / 2, H() - h / 2) }
+  else { o.x = clamp(o.x, -FAR, FAR); o.y = clamp(o.y, -FAR, FAR) }
 }
+/* Plants and structures that travel with a bed. */
+const contents = b => items().filter(o => o.parent === b.id)
+function nest(o) { const b = o.k === 7 && under(o.x, o.y); if (b && o.w <= b.w && o.h <= b.h) o.parent = b.id; else if (o.k === 7) delete o.parent }
 const inside = b => items().filter(o => isPlant(o) && o.parent === b.id)
 const resized = (a, b) => a.w !== b.w || a.h !== b.h
 function reshape(o, x, y, w, h) {
   const was = { ...o }
   Object.assign(o, { x, y, w, h }); bound(o)
   if (isPlant(o) && resized(o, was)) { o.dir = was.dir = Core.across(was) ? 'x' : 'y'; Core.refit(o, was) }
-  if (isBed(o)) for (const a of inside(o)) {
+  if (isBed(o)) for (const a of contents(o)) {
     const sx = o.w / was.w, sy = o.h / was.h, old = { ...a }, wide = Core.across(a), many = Core.rowsOf(a) > 1
     a.x = o.x + (a.x - was.x) * sx; a.y = o.y + (a.y - was.y) * sy
+    if (!isPlant(a)) { bound(a); continue }
     if (a.n > 1 || a.space) { if (wide || many) a.w = Math.max(5, a.w * sx); if (!wide || many) a.h = Math.max(5, a.h * sy) }
     bound(a); if (resized(a, old)) { a.dir = old.dir = wide ? 'x' : 'y'; Core.refit(a, old) }
   }
@@ -196,7 +202,7 @@ function reshape(o, x, y, w, h) {
 function restore(o, old) { for (const k in o) if (!(k in old)) delete o[k]; Object.assign(o, structuredClone(old)) }
 /* Gives a planting this many rows, growing its box and stepping around its neighbors where there's room. */
 function giveRows(o, n, apart = Core.apartOf(o)) {
-  const wide = Core.across(o), b = by(o.parent), limit = b ? wide ? b.h : b.w : wide ? H() : W(), per = Math.max(1, Math.round(o.n / Core.rowsOf(o))), side = wide ? 'h' : 'w', axis = wide ? 'y' : 'x'
+  const wide = Core.across(o), b = by(o.parent), limit = b ? wide ? b.h : b.w : 100 * FT, per = Math.max(1, Math.round(o.n / Core.rowsOf(o))), side = wide ? 'h' : 'w', axis = wide ? 'y' : 'x'
   if (!o.space && per > 1) o.space = Core.spaceOf(o)
   o.dir = wide ? 'x' : 'y'; o.apart = Math.min(apart, limit * 12 / FT / n); Core.setRows(o, n); o.n = per * n; o[side] = Math.max(5, n * o.apart * FT / 12)
   bound(o)
@@ -205,9 +211,9 @@ function giveRows(o, n, apart = Core.apartOf(o)) {
   for (let d = 0; d <= limit; d += 1) for (const v of [o[axis] + d, o[axis] - d]) if (v >= lo - .01 && v <= hi + .01 && free(v)) { o[axis] = v; return }
 }
 const remove = o => { season().items = items().filter(a => a !== o && a.parent !== o.id); if (!by(selected)) selected = null }
-function erase(o) { const n = isBed(o) ? inside(o).length : 0; change(() => remove(o)); toast('Removed ' + (o.name || (extras[o.kind] || o.kind).toLowerCase()) + (n ? ' and ' + n + (n > 1 ? ' plantings' : ' planting') : ''), true) }
+function erase(o) { const n = isBed(o) ? inside(o).length : 0; change(() => remove(o)); toast('Removed ' + (o.name || kindName(o).toLowerCase()) + (n ? ' and ' + n + (n > 1 ? ' plantings' : ' planting') : ''), true) }
 function duplicate(o) {
-  const a = { ...structuredClone(o), id: uid(), name: o.name + ' copy' }, kids = isBed(o) ? inside(o) : []
+  const a = { ...structuredClone(o), id: uid(), name: o.name + ' copy' }, kids = isBed(o) ? contents(o) : []
   if (isPlant(o)) a.name = o.name
   items().push(a); for (const c of kids) items().push({ ...structuredClone(c), id: uid(), parent: a.id })
   reshape(a, a.x + 25, a.y + 30, a.w, a.h); selected = a.id
@@ -220,15 +226,37 @@ const thick = p => clamp((Plants.gapMax(p) || 12) / 12 * FT * .7, 14, 40), wide 
 
 /* ---------- drawing ---------- */
 const nodes = new Map(), svgNode = t => document.createElementNS('http://www.w3.org/2000/svg', t)
-map.innerHTML = '<defs><filter id="rough" filterUnits="userSpaceOnUse"><feTurbulence baseFrequency=".08" numOctaves="3" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="15"/></filter><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#827d573d"/></pattern></defs><rect id="gridRect" fill="url(#grid)"/><g id="frame"></g><g id="things"></g><g id="over"></g>'
-let framed
-function frameMap() {
-  const w = W(), h = H(), u = U(), k = w + 'x' + h; if (k === framed) return; framed = k
-  map.setAttribute('viewBox', '0 0 ' + w + ' ' + (h + 30 * u)); const set = (e, o) => { for (const a in o) e.setAttribute(a, o[a]) }
-  set($('#rough', map), { x: -60, y: -60, width: w + 120, height: h + 120 }); set($('#gridRect', map), { width: w, height: h })
-  const bar = w < 16 * FT ? 1 : w > 110 * FT ? 20 : 5
-  $('#frame', map).innerHTML = '<path d="M' + 26 * u + ' ' + (h + 4 * u) + 'v' + 8 * u + 'h' + bar * FT + 'v' + -8 * u + '" fill="none" stroke="#77795a" stroke-width="' + u + '"/><text x="' + (26 * u + bar * FT + 24 * u) + '" y="' + (h + 18 * u) + '">' + bar + ' ft</text><g transform="translate(' + (w - 37 * u) + ' 0) scale(' + u + ')"><text style="font-size:21px;stroke-width:4" y="38">N</text><path d="M0 45l-8 26 8-6 8 6z" fill="#657358"/></g>'
+map.innerHTML = '<defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#827d573d"/></pattern><pattern id="dots" patternUnits="userSpaceOnUse"><circle fill="#9a8f6c" opacity=".55"/></pattern></defs><rect id="dotRect" fill="url(#dots)"/><rect id="gridRect" fill="url(#grid)" pointer-events="none"/><g id="things"></g><g id="over"></g>'
+/* ---------- the view: an open sheet with no edges ----------
+   cam is the middle of the view in garden units, and s is garden units per screen pixel. */
+const pane = $('#viewport'), set = (e, o) => { for (const a in o) e.setAttribute(a, o[a]) }
+function spread() {
+  let l = 1e9, t = 1e9, r = -1e9, b = -1e9; const add = (x, y, w = 0, h = 0) => { l = Math.min(l, x - w / 2); r = Math.max(r, x + w / 2); t = Math.min(t, y - h / 2); b = Math.max(b, y + h / 2) }
+  for (const o of items()) o.pts ? o.pts.forEach(p => add(p[0], p[1], o.size || 36, o.size || 36)) : add(o.x, o.y, o.w || 60, (o.h || 20) + 30)
+  if (l > r) { l = t = 0; r = W(); b = H() }
+  return { l, t, r, b, w: r - l, h: b - t }
 }
+function fit() { const q = pane.clientWidth, v = pane.clientHeight; if (!q || !v) return; const e = spread(), s = Math.max(Math.max(e.w, 12 * FT) / (q - 24), Math.max(e.h, 8 * FT) / (v - 24), MIN_S); cam = { x: (e.l + e.r) / 2, y: (e.t + e.b) / 2 + 8 * s, s }; roamed = false }
+const MIN_S = .1, MAX_S = 14
+function lookAt() {
+  if (!cam) fit(); if (!cam) return
+  const w = pane.clientWidth * cam.s, h = pane.clientHeight * cam.s, x = cam.x - w / 2, y = cam.y - h / 2; map.setAttribute('viewBox', x + ' ' + y + ' ' + w + ' ' + h); map.style.setProperty('--u', U())
+  for (const id of ['#dotRect', '#gridRect']) set($(id, map), { x, y, width: w, height: h })
+  const step = [1, 5, 25, 100].find(n => n * FT / cam.s >= 26) * FT || 100 * FT, d = $('#dots', map); set(d, { width: step, height: step }); set(d.firstChild, { cx: step / 2, cy: step / 2, r: 1.2 * cam.s })
+  const bar = [1, 2, 5, 10, 25, 50, 100, 200, 500].find(n => n * FT / cam.s >= 52) || 1000; $('#ruler i').style.width = bar * FT / cam.s + 'px'; $('#ruler span').textContent = bar + ' ft'
+}
+let looking, drawnAt
+const relook = () => { looking ??= requestAnimationFrame(() => { looking = null; if (page !== 'Garden') return; if (cam && cam.s === drawnAt) lookAt(); else drawMap() }) }
+function zoomBy(k, px, py) {
+  if (!cam) return; const r = pane.getBoundingClientRect(), ox = (px ?? r.left + r.width / 2) - r.left - r.width / 2, oy = (py ?? r.top + r.height / 2) - r.top - r.height / 2, s = clamp(cam.s * k, MIN_S, MAX_S)
+  cam = { x: cam.x + ox * (cam.s - s), y: cam.y + oy * (cam.s - s), s }; roamed = true; relook()
+}
+function pan(dx, dy) { if (!cam) return; cam = { ...cam, x: clamp(cam.x + dx * cam.s, -FAR, FAR), y: clamp(cam.y + dy * cam.s, -FAR, FAR) }; roamed = true; relook() }
+map.addEventListener('wheel', e => { e.preventDefault(); const wheel = e.deltaMode || !e.deltaX && Math.abs(e.deltaY) >= 100; if (e.ctrlKey || e.metaKey) zoomBy(Math.exp(clamp(e.deltaY, -60, 60) * .01), e.clientX, e.clientY); else if (wheel) zoomBy(e.deltaY > 0 ? 1.18 : 1 / 1.18, e.clientX, e.clientY); else pan(e.deltaX, e.deltaY) }, { passive: false })
+new ResizeObserver(() => { if (!roamed) cam = null; relook() }).observe(pane)
+addEventListener('beforeprint', () => { cam = null; drawMap() })
+function seen(o) { const w = pane.clientWidth * cam.s / 2, h = pane.clientHeight * cam.s / 2, [x, y] = o.pts ? o.pts[o.pts.length >> 1] : [o.x, o.y]; return Math.abs(x - cam.x) < w * .9 && Math.abs(y - cam.y) < h * .9 }
+function bring(o) { if (!cam || seen(o)) return; const [x, y] = o.pts ? o.pts[o.pts.length >> 1] : [o.x, o.y]; cam = { ...cam, x, y }; roamed = true; drawMap() }
 const things = $('#things', map), over = $('#over', map)
 const drawn = new Set()
 function symbol(p) { const id = p?.look ? p.id : 'plain'; if (!drawn.has(id)) { drawn.add(id); const g = svgNode('g'); g.innerHTML = Looks.symbols(p?.look ? [p] : []); $('#defs defs').append(...[...g.children].filter(c => !$('#' + CSS.escape(c.id)))) } return id }
@@ -239,6 +267,11 @@ function foliage(o, st) {
   const away = st && ['before', 'done'].includes(st.is), grown = st?.size !== undefined ? .3 + .7 * st.size : 1
   let s = '<rect class="hit" x="' + -o.w / 2 + '" y="' + -o.h / 2 + '" width="' + o.w + '" height="' + o.h + '" rx="6" fill="' + (st?.is === 'ripe' ? '#f0a03c66' : 'transparent') + '"' + (away ? ' stroke="#8d6f4b" stroke-dasharray="3 5" opacity=".5"' : '') + '/>'
   if (away) return s
+  if (Core.longOf(o) / per * .56 / (cam?.s || 1) < 2.6 || Core.shortOf(o) / rows * .56 / (cam?.s || 1) < 1.6) {
+    /* From far off each row is one dotted line, which keeps a big garden quick. */
+    let d = ''; for (let i = 0; i < rows; i++) { const e = f1((i - (rows - 1) / 2) * deep), a = f1(-(per - 1) / 2 * gap), z = f1((per - 1) / 2 * gap + .1); d += across ? 'M' + a + ' ' + e + 'H' + z : 'M' + e + ' ' + a + 'V' + z }
+    return s + '<path d="' + d + '" fill="none" stroke="' + (Looks.flowery(p) || !p ? o.color : Looks.leafColor(p)) + '" stroke-width="' + f1(r * 1.7 * grown) + '" stroke-linecap="round" stroke-dasharray="0 ' + gap.toFixed(3) + '"' + (o.over && !st ? ' opacity=".28"' : '') + '/>'
+  }
   s += '<g style="color:' + o.color + '"' + (o.over && !st ? ' opacity=".28"' : '') + '>'
   for (let j = 0; j < o.n; j++) { const d = f1((j % per - (per - 1) / 2) * gap), e = f1((Math.floor(j / per) - (rows - 1) / 2) * deep); s += '<use href="#' + (r < 4.5 ? 'ps-' : 'pl-') + id + '" transform="translate(' + (across ? d + ' ' + e : e + ' ' + d) + ') rotate(' + j * 137 % 360 + ') scale(' + (r * grown / 10).toFixed(2) + ')"/>' }
   return s + '</g>'
@@ -247,31 +280,38 @@ const distance = o => o.pts.slice(1).reduce((s, [x, y], i) => s + Math.hypot(x -
 const text = (x, y, s, cls = '') => '<text x="' + f1(x) + '" y="' + f1(y) + '" class="' + cls + '">' + esc(s) + '</text>'
 const feet = n => +(n / FT).toFixed(2)
 const ago = d => { const n = Core.between(d, today()); return n === 0 ? 'today' : n === 1 ? 'yesterday' : n > 0 ? n + ' days ago' : pretty(d) }
-const watering = () => page === 'Garden' && active() === 'Water', sizing = () => ['Bed', 'Measure'].includes(active())
+const watering = () => page === 'Garden' && active() === 'Water', sizing = () => ['Bed', 'Measure', 'Fence', 'Edging'].includes(active())
 function sketch(o) {
   const { w, h, k, kind } = o
+  if (kind === 'Path') return Scenery.ground(o.pts, o.style || 'path', o.size || 36, o.id)
+  if (kind === 'Fence') return Scenery.fence(o.pts, o.style, o.id)
+  if (kind === 'Edging') return Scenery.edging(o.pts, o.style, o.id)
   if (o.pts) {
-    const [color, size] = { Path: ['#dfc79e', 36], Pencil: ['#46593e', 2], Line: ['#528ea4', 6], Measure: ['#9b6049', 2] }[kind]
-    return '<polyline class="hit" points="' + o.pts.join(' ') + '" stroke="' + color + '" stroke-width="' + size + '" fill="none" stroke-linecap="round" stroke-linejoin="round" ' + (kind === 'Path' ? 'opacity=".57" filter="url(#rough)"' : kind === 'Measure' ? 'stroke-dasharray="6 3"' : '') + '/>' + (kind === 'Pencil' ? '<polyline points="' + o.pts.join(' ') + '" stroke="transparent" stroke-width="16" fill="none"/>' : '') + (['Line', 'Measure'].includes(kind) ? text(...o.pts.at(-1), distance(o).toFixed(1) + ' ft') : '')
+    const [color, size] = { Pencil: ['#46593e', 2], Line: ['#528ea4', 6], Measure: ['#9b6049', 2] }[kind]
+    return '<polyline class="hit" points="' + o.pts.join(' ') + '" stroke="' + color + '" stroke-width="' + size + '" fill="none" stroke-linecap="round" stroke-linejoin="round" ' + (kind === 'Measure' ? 'stroke-dasharray="6 3"' : '') + '/>' + (kind === 'Pencil' ? '<polyline points="' + o.pts.join(' ') + '" stroke="transparent" stroke-width="16" fill="none"/>' : '') + (['Line', 'Measure'].includes(kind) ? text(...o.pts.at(-1), distance(o).toFixed(1) + ' ft') : '')
   }
   if (kind === 'Label') return text(0, 0, o.name)
   if (isPlant(o)) return foliage(o, view && Core.stage(o, garden(), year, view))
+  if (k === 7) return '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" fill="transparent"/>' + Scenery.structure(o.style, w, h)
   if (!isBed(o)) { const art = k === 4 ? 'greenhouse' : k === 5 ? 'roses' : guide(o)?.tree || 'tree'; return '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" fill="transparent"/><image href="art/' + art + '.webp" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" preserveAspectRatio="none"/>' }
   const last = watering() && Core.lastWater(o, season()), wet = last && Core.between(last, today()) < 3
+  if (o.edge) { const soil = '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" rx="6" fill="' + (wet ? '#a9b7b0' : '#d6b589') + '"/>'; return soil + (o.edge === 'none' ? '' : Scenery.edging([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]], o.edge, o.id, true)) }
   return '<rect class="hit" x="' + -w / 2 + '" y="' + -h / 2 + '" width="' + w + '" height="' + h + '" rx="4" fill="#e6cfaa" stroke="#967552" stroke-width="4"/><rect x="' + (3 - w / 2) + '" y="' + (3 - h / 2) + '" width="' + Math.max(0, w - 6) + '" height="' + Math.max(0, h - 6) + '" fill="' + (wet ? '#a9b7b0' : '#d6b589') + '" stroke="#fff1cf" stroke-width="2"/>'
 }
 function caption(o) {
-  if (o.kind || isPlant(o) && selected !== o.id) return ''
-  const u = U(), y = o.h / 2 + 21 * u, warn = !drag && !live.on && isBed(o) && crowded(o), last = watering() && !isPlant(o) && Core.lastWater(o, season())
-  let s = text(0, y, o.name + (sizing() && isBed(o) ? ' · ' + feet(o.w) + ' × ' + feet(o.h) + ' ft' : ''))
+  if (o.kind || (isPlant(o) || o.k === 7) && selected !== o.id || selected !== o.id && cam && Math.max(o.w, o.h) / cam.s < 34) return ''
+  /* Names shrink to suit the thing they belong to, then step aside, so they don't pile up when zoomed out. */
+  const full = o.name + (['Bed', 'Measure'].includes(active()) && isBed(o) ? ' · ' + feet(o.w) + ' × ' + feet(o.h) + ' ft' : ''), k = selected === o.id ? 1 : Math.min(1, o.w * 1.25 / (full.length * 8.6 * U())); if (k < .55) return ''
+  const u = U() * k, y = o.h / 2 + 21 * u, warn = !drag && !pinch && !live.on && isBed(o) && crowded(o), last = watering() && !isPlant(o) && Core.lastWater(o, season())
+  let s = text(0, y, full)
   if (last) s += text(0, y + 18 * u, 'watered ' + ago(last), 'sub'); else if (warn) s += text(0, y + 18 * u, 'too full', 'warn')
-  return s
+  return k < 1 ? '<g style="--u:' + u + '">' + s + '</g>' : s
 }
-const rank = o => o.kind === 'Path' ? 0 : isBed(o) ? 1 : isPlant(o) ? 3 : o.kind ? 4 : 2
-const describe = o => o.kind ? (o.name || extras[o.kind] || o.kind) : o.name + (isPlant(o) ? ', ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (o.rows ? ' in ' + o.rows + ' rows' : '') + (by(o.parent) ? ' in ' + by(o.parent).name : '') : isBed(o) ? ', bed ' + feet(o.w) + ' by ' + feet(o.h) + ' feet' : '')
+const rank = o => o.kind === 'Path' ? o.style === 'woods' ? .5 : 0 : isBed(o) ? 1 : o.kind === 'Edging' ? 1.5 : isPlant(o) ? 3 : o.kind === 'Fence' ? 3.6 : o.kind ? 4 : o.k === 7 ? o.style === 'pond' ? .8 : 3.5 : 2
+const describe = o => o.kind ? (o.name || kindName(o)) : o.name + (isPlant(o) ? ', ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (o.rows ? ' in ' + o.rows + ' rows' : '') + (by(o.parent) ? ' in ' + by(o.parent).name : '') : isBed(o) ? ', bed ' + feet(o.w) + ' by ' + feet(o.h) + ' feet' : '')
 /* Only touches the pieces that changed, so dragging stays smooth in a big garden. */
 function drawMap() {
-  frameMap()
+  lookAt(); drawnAt = cam?.s
   const list = items().filter(o => !(o.kind === 'Line' && !watering() && active() !== 'Line' && selected !== o.id) && !(o.kind === 'Measure' && active() !== 'Measure' && selected !== o.id)).sort((a, b) => rank(a) - rank(b)), keep = new Set()
   const focused = document.activeElement?.dataset?.id
   let labels = '', at = things.firstChild
@@ -279,7 +319,7 @@ function drawMap() {
     keep.add(o.id)
     let n = nodes.get(o.id)
     if (!n) { n = { g: svgNode('g') }; n.g.dataset.id = o.id; n.g.setAttribute('tabindex', 0); n.g.setAttribute('role', 'button'); nodes.set(o.id, n) }
-    const mark = [o.w, o.h, o.n, o.rows, o.dir, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : '', view && isPlant(o) ? (v => v.is + (v.size === undefined ? '' : Math.round(v.size * 12)))(Core.stage(o, garden(), year, view)) : ''].join('|')
+    const mark = [o.style, o.size, o.edge, isPlant(o) && cam ? Core.longOf(o) / Math.ceil(o.n / Core.rowsOf(o)) * .56 / cam.s < 2.6 || Core.shortOf(o) / Core.rowsOf(o) * .56 / cam.s < 1.6 : '', o.w, o.h, o.n, o.rows, o.dir, o.color, o.name, o.planted ? 1 : 0, o.over ? 1 : 0, o.k, o.kind, o.sprite, o.reference?.id, o.reference?.name, o.pts ? o.pts.length + ':' + o.pts[0] + o.pts.at(-1) : '', isBed(o) && watering() ? Core.lastWater(o, season()) : '', view && isPlant(o) ? (v => v.is + (v.size === undefined ? '' : Math.round(v.size * 12)))(Core.stage(o, garden(), year, view)) : ''].join('|')
     if (n.mark !== mark) { n.mark = mark; n.g.innerHTML = sketch(o) }
     const move = o.pts ? '' : 'translate(' + f1(o.x) + ' ' + f1(o.y) + ')'; if (n.move !== move) { n.move = move; n.g.setAttribute('transform', move) }
     const say = describe(o); if (n.say !== say) { n.say = say; n.g.setAttribute('aria-label', say) }
@@ -289,21 +329,27 @@ function drawMap() {
   for (const [id, n] of nodes) if (!keep.has(id)) { n.g.remove(); nodes.delete(id) }
   const goal = by(aimed) || tool === 'Plant' && by(into)
   over.innerHTML = (goal ? '<rect class="goal" pointer-events="none" x="' + (goal.x - goal.w / 2) + '" y="' + (goal.y - goal.h / 2) + '" width="' + goal.w + '" height="' + goal.h + '" rx="4" stroke-width="' + 4 * U() + '"/>' : '') + '<g pointer-events="none">' + labels + '</g>' + handles(sel())
-  $('#gridRect').style.display = sizing() || isBed(sel()) && tool === 'Move' || drag?.handle ? '' : 'none'
+  $('#gridRect').style.display = cam && FT / cam.s < 5 ? 'none' : sizing() || isBed(sel()) && tool === 'Move' || drag?.handle ? '' : 'none'
   map.setAttribute('class', active() === 'Move' ? 'move' : ['Water', 'Harvest', 'Erase'].includes(active()) ? '' : 'draw')
   if (focused && document.activeElement?.dataset?.id !== focused) nodes.get(focused)?.g.focus({ preventScroll: true })
 }
 function handles(o) {
-  if (!o || o.kind || active() !== 'Move') return ''
-  const q = U(); let s = '<rect x="' + (o.x - o.w / 2) + '" y="' + (o.y - o.h / 2) + '" width="' + o.w + '" height="' + o.h + '" fill="none" stroke="#345a49" stroke-width="' + 2 * q + '" stroke-dasharray="' + 5 * q + ' ' + 3 * q + '" pointer-events="none"/>'
+  if (!o || active() !== 'Move' || o.kind === 'Label') return ''
+  const q = U()
+  if (o.pts) {
+    let s = '<polyline points="' + o.pts.join(' ') + '" fill="none" stroke="#345a49" stroke-width="' + 2 * q + '" stroke-dasharray="' + 5 * q + ' ' + 3 * q + '" pointer-events="none"/>'
+    if (o.pts.length <= 8) o.pts.forEach(([x, y], i) => { const at = 'cx="' + x + '" cy="' + y + '"'; s += '<g data-h="p' + i + '" style="cursor:move;touch-action:none"><circle ' + at + ' r="' + 13 * q + '" fill="transparent"/><circle ' + at + ' r="' + 7 * q + '" fill="#fffdf1" stroke="#345a49" stroke-width="' + 2 * q + '"/></g>' })
+    return s
+  }
+  let s = '<rect x="' + (o.x - o.w / 2) + '" y="' + (o.y - o.h / 2) + '" width="' + o.w + '" height="' + o.h + '" fill="none" stroke="#345a49" stroke-width="' + 2 * q + '" stroke-dasharray="' + 5 * q + ' ' + 3 * q + '" pointer-events="none"/>'
   for (const u of [-1, 1]) for (const v of [-1, 1]) { const at = 'cx="' + (o.x + u * o.w / 2) + '" cy="' + (o.y + v * o.h / 2) + '"'; s += '<g data-h="' + u + ',' + v + '" style="cursor:' + (u === v ? 'nwse' : 'nesw') + '-resize;touch-action:none"><circle ' + at + ' r="' + 13 * q + '" fill="transparent"/><circle ' + at + ' r="' + 7 * q + '" fill="#fffdf1" stroke="#345a49" stroke-width="' + 2 * q + '"/></g>' }
   return s
 }
 
 /* ---------- the side panel ----------
    Sliders change the plan while they move: live() edits, refresh() updates the numbers, commit() saves once. */
-const hints = { Move: 'Tap a bed to select it, then tap a planting inside it. Drag to move.', Bed: 'Drag corner to corner to draw a bed, or tap for an 8 × 4 ft one. 1 square = 1 ft.', Path: 'Trace a path.', Water: 'Tap a bed to log watering today.', Harvest: 'Tap a planting to record a harvest.', Erase: 'Tap to remove. Removing a bed takes its plants too.', Label: 'Tap to place a label, then type its name.', Pencil: 'Draw freely.', Line: 'Drag to draw a drip line.', Measure: 'Drag to measure in feet.', Tree: 'Tap the garden to place it.' }
-const open_ = { tune: false, notes: false }
+const hints = { Move: 'Tap something to select it. Drag open ground to look around, pinch or scroll to zoom.', Bed: 'Drag corner to corner to draw a bed, or tap for an 8 × 4 ft one. 1 square = 1 ft.', Path: 'Drag to paint the ground. Paint back and forth to fill an area.', Fence: 'Drag from one end to the other. Start at the last end to turn a corner.', Edging: 'Drag from one end to the other. Start at the last end to turn a corner.', Water: 'Tap a bed to log watering today.', Harvest: 'Tap a planting to record a harvest.', Erase: 'Tap to remove. Removing a bed takes its plants too.', Label: 'Tap to place a label, then type its name.', Pencil: 'Draw freely.', Line: 'Drag to draw a drip line.', Measure: 'Drag to measure in feet.', Tree: 'Tap where it should go.' }
+const open_ = { edge: false, tune: false, notes: false }
 let fresheners = []
 const refresh = () => { for (const f of fresheners) f() }
 function live(fn) { if (!live.on) { snapshot(); live.on = true } fn(); refresh(); drawMap() }
@@ -344,14 +390,39 @@ function inspect() {
   const p = $('#ins'), o = sel(), t = active(), was = p.contains(document.activeElement) && document.activeElement, focus = was && was.dataset.k, caret = focus === 'find' && was.selectionStart, scroll = tool === 'Plant' && p.dataset.tool === 'Plant' ? p.scrollTop : 0
   p.replaceChildren(); fresheners = []
   if (tool === 'More') { const g = el('div', { className: 'line' }); p.append(el('h3', { textContent: 'More tools' }), g); for (const [k, n] of Object.entries(extras)) control(g, n, () => { extra = k; shell() }, extra === k) }
-  else if (tool === 'Tree') { p.append(el('h3', { textContent: 'Trees and more' })); pick(p, 'What to place', [...Plants.all.filter(a => a.tree).map(a => [a.name, a.name + ' tree']), ['Tree', 'Shade tree'], ['Roses', 'Rose bed'], ['Greenhouse', 'Greenhouse']], decor, v => { decor = v }) }
+  else if (tool === 'Build') buildTool(p)
+  else if (tool === 'Ground') groundTool(p)
   else if (tool === 'Plant') plantTool(p)
   else if (tool === 'Move' && o) (isPlant(o) ? planter : thing)(p, o)
   else overview(p)
-  let tip = tool === 'Plant' ? into && by(into) ? 'Tap a plant to add a row to ' + by(into).name + '.' : crop ? placing === 'Row' ? 'Drag along a row, or drag out a box for several rows. Tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick a plant from the list, or tap a bed to fill it.' : tool === 'Move' && o ? o.kind ? '' : isPlant(o) ? 'Drag a corner: longer adds plants, deeper adds rows.' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
+  let tip = tool === 'Plant' ? into && by(into) ? 'Tap a plant to add a row to ' + by(into).name + '.' : crop ? placing === 'Row' ? 'Drag along a row, or drag out a box for several rows. Tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick a plant from the list, or tap a bed to fill it.' : tool === 'Move' && o ? o.pts ? 'Drag to move.' + (o.pts.length <= 8 ? ' Drag an end to change its length.' : '') : o.kind ? '' : isPlant(o) ? 'Drag a corner: longer adds plants, deeper adds rows.' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
   $('#tip').textContent = tip
   p.dataset.tool = tool; p.scrollTop = scroll
   if (focus) { const i = $('[data-k="' + CSS.escape(focus) + '"]', p); i?.focus({ preventScroll: true }); if (i && caret !== false) i.setSelectionRange(caret, caret) }
+}
+/* A wall of small pictures to pick from. */
+function tiles(p, kind, list, value, fn) {
+  const g = el('div', { className: 'tiles' }); p.append(g)
+  for (const [k, v] of Object.entries(list)) { const b = el('button', { type: 'button', className: 'tile' + (value === k ? ' on' : ''), innerHTML: Scenery.thumb(kind, k) + '<span>' + esc(v.name || v) + '</span>', onclick: () => fn(k) }); b.ariaPressed = value === k; b.dataset.k = 't-' + kind + k; g.append(b) }
+  return g
+}
+function closer(p, text) { p.append(el('div', { className: 'who' }, el('h3', { textContent: text, style: 'flex:1' }), el('button', { type: 'button', textContent: '×', ariaLabel: 'Done', onclick: setMove }))) }
+function lineStyle(p) { const g = el('div', { className: 'seg' }); p.append(g); for (const [v, t] of [[false, 'Straight'], [true, 'Freehand']]) control(g, t, () => { freehand = v; render() }, freehand === v) }
+function buildTool(p) {
+  closer(p, 'Build'); const now = decor, use = d => { decor = d; render() }
+  p.append(el('div', { className: 'group', textContent: 'Fences' })); if (now.kind === 'Fence') lineStyle(p); tiles(p, 'Fence', Scenery.fences, now.kind === 'Fence' && now.style, k => use({ kind: 'Fence', style: k }))
+  p.append(el('div', { className: 'group', textContent: 'Edging' })); if (now.kind === 'Edging') lineStyle(p); tiles(p, 'Edging', Scenery.edgings, now.kind === 'Edging' && now.style, k => use({ kind: 'Edging', style: k }))
+  p.append(el('small', { textContent: 'To edge a whole bed, select the bed and choose its edging.' }))
+  p.append(el('div', { className: 'group', textContent: 'Structures' })); const g = tiles(p, 'Structure', Scenery.structures, now.k === 7 && now.style, k => use({ kind: 'Tree', k: 7, style: k, name: Scenery.structures[k].name }))
+  const image = (box, name, k, art) => { const b = el('button', { type: 'button', className: 'tile' + (now.name === name && now.k === k ? ' on' : ''), innerHTML: '<img alt="" src="art/' + art + '.webp"><span>' + esc(k === 3 && name !== 'Shade tree' ? name + ' tree' : name) + '</span>', onclick: () => use({ kind: 'Tree', k, name }) }); b.dataset.k = 't-' + name; box.append(b) }
+  image(g, 'Greenhouse', 4, 'greenhouse')
+  const t = el('div', { className: 'tiles' }); p.append(el('div', { className: 'group', textContent: 'Trees and shrubs' }), t); image(t, 'Shade tree', 3, 'tree'); for (const a of Plants.all.filter(a => a.tree)) image(t, a.name, 3, a.tree); image(t, 'Roses', 5, 'roses')
+}
+const brushSize = () => brushes[brush] || Scenery.grounds[brush].size
+function groundTool(p) {
+  closer(p, 'Ground'); const i = el('input', { type: 'range', min: 10, max: 400, step: 5, value: brushSize(), ariaLabel: 'Brush width' }), out = el('output', { textContent: feet(brushSize()) + ' ft' }); i.dataset.k = 'brush'; i.oninput = () => { brushes[brush] = +i.value; out.textContent = feet(+i.value) + ' ft' }
+  p.append(el('div', { className: 'slide' }, el('span', { textContent: 'Brush width' }), out, i)); tiles(p, 'Path', Scenery.grounds, brush, k => { brush = k; render() })
+  p.append(el('small', { textContent: 'New strokes go on top of older ones. Beds and plants always sit above the ground.' }))
 }
 function title(p, o, art) {
   const i = el('input', { type: 'text', value: o.name, ariaLabel: 'Name', maxLength: 45, className: 'name' }); i.dataset.k = 'name'
@@ -364,7 +435,7 @@ const picked = id => garden().picks.some(a => a.id === id)
 const growing = () => { const m = new Map(); for (const o of items()) if (grows(o) && !o.over) { const g = guide(o); if (g?.id) m.set(g.id, (m.get(g.id) || 0) + (o.n || 1)) } return m }
 function togglePick(p) { const on = picked(p.id), g = garden(); change(() => { if (on) g.picks = g.picks.filter(a => a.id !== p.id); else g.picks.push({ id: p.id, t: 0 }) }); toast(p.name + (on ? ' is off the list for ' : ' is on the list for ') + g.settings.name, true) }
 const searchPlants = (q, cat = -1) => { q = Plants.lower(q); const best = Plants.match(q); return Plants.list().filter(p => (cat < 0 || p.cat === cat) && (!q || Plants.lower(p.name + ' ' + (p.aliases || '')).includes(q) || best === p)).sort((a, b) => (b === best) - (a === best) || (q ? Plants.lower(b.name).startsWith(q) - Plants.lower(a.name).startsWith(q) : 0) || a.name.localeCompare(b.name)) }
-function hold(p, how = placing) { crop = p; spacing = Plants.gapMax(p) || 12; ink = Looks.color(p); placing = how; selected = null; if (p.tree) { decor = p.name; tool = 'Tree'; into = null } else tool = 'Plant'; page = 'Garden'; shell() }
+function hold(p, how = placing) { crop = p; spacing = Plants.gapMax(p) || 12; ink = Looks.color(p); placing = how; selected = null; if (p.tree) { decor = { kind: 'Tree', k: 3, name: p.name }; tool = 'Build'; into = null } else tool = 'Plant'; page = 'Garden'; shell() }
 const bestOf = p => Core.plan({ k: 6, plant: true, name: p.name, reference: { id: p.id, name: p.name } }, garden(), year)
 function plantTool(p) {
   const bed = by(into), list = el('div', { className: 'picker' }); if (!bed) into = null
@@ -418,12 +489,12 @@ function carry(b, a) {
   b.onclick = () => { if (!b.dragged) choose(a) }
   b.ondragstart = e => e.preventDefault()
 }
-function spot(e) { const v = $('#viewport').getBoundingClientRect(); if (e.clientX < v.left || e.clientX > v.right || e.clientY < v.top || e.clientY > v.bottom) return; const [x, y] = point(e); if (x >= 0 && y >= 0 && x <= W() && y <= H()) return [x, y] }
+function spot(e) { const v = $('#viewport').getBoundingClientRect(); if (e.clientX < v.left || e.clientX > v.right || e.clientY < v.top || e.clientY > v.bottom) return; return point(e) }
 let aimed
 function target_(b) { if (aimed === b?.id) return; aimed = b?.id; drawMap() }
 function drop(a, x, y) {
   const b = !a.tree && under(x, y); if (b) return addTo(b, a, y)
-  if (a.tree) { snapshot(); const z = Math.min(150, W() / 2, H() / 2 * 1.3), o = make(3, x, y, z, Math.min(150, H() / 2), a.name); bound(o); items().push(o); save(); return toast(a.name + ' placed', true) }
+  if (a.tree) { snapshot(); const o = make(3, x, y, 150, 150, a.name); bound(o); items().push(o); save(); return toast(a.name + ' placed', true) }
   snapshot(); ink = Looks.color(a); const z = wide(a), o = addPlant(null, x, y, z, z, 1, a); save(); toast(o.name + ' placed on its own', true)
 }
 /* Free rows in a bed, squeezing the drawing if it has to. The one nearest `near` comes first. */
@@ -452,12 +523,12 @@ function planter(p, o) {
   const warn = el('p', { className: 'note warn' }); p.append(warn)
   show(() => { const c = crowded(o), t = Core.rotation(g, year, o); warn.textContent = c ? c.text + (c.room ? '. This row has room for ' + c.room + '.' : '.') : t ? t.name + ' (' + t.family + ' family) grew in this bed in ' + t.year + '. Another bed would help avoid disease.' : ''; warn.hidden = !warn.textContent })
 
-  const wide = Core.across(o), room = (bed ? wide ? bed.h : bed.w : wide ? H() : W()) * 12 / FT, tight = Math.max(3, Plants.gapMin(gp) * .8 || 3), nowRows = Core.rowsOf(o)
+  const wide = Core.across(o), room = (bed ? wide ? bed.h : bed.w : 100 * FT) * 12 / FT, tight = Math.max(3, Plants.gapMin(gp) * .8 || 3), nowRows = Core.rowsOf(o)
   slider(p, 'rows', 'Rows', { min: 1, max: clamp(Math.floor(room / tight), nowRows, 60), get: () => Core.rowsOf(o), set: v => giveRows(o, v), say: v => String(v) })
   if (o.space || o.n > 1) {
-    const long = () => Core.longOf(o), limit = bed ? wide ? bed.w : bed.h : wide ? W() : H(), gap = [Plants.gapMin(gp), Plants.gapMax(gp)], at = Math.round(Core.spaceOf(o))
+    const long = () => Core.longOf(o), limit = bed ? wide ? bed.w : bed.h : Math.max(40 * FT, Core.longOf(o)), gap = [Plants.gapMin(gp), Plants.gapMax(gp)], at = Math.round(Core.spaceOf(o))
     slider(p, 'space', 'Between plants', { min: 1, max: Math.max(12, Math.round((gap[1] || 12) * 1.8), at), get: () => Math.round(Core.spaceOf(o)), set: v => { o.space = v; o.n = Core.fits(long(), v) * Core.rowsOf(o) }, say: v => v + ' in', band: gap[1] ? () => gap : null })
-    if (nowRows > 1) slider(p, 'apart', 'Between rows', { min: 1, max: Math.max(2, Math.floor(room / nowRows)), get: () => Math.round(Core.shortOf(o) * 12 / FT / Core.rowsOf(o)), set: v => giveRows(o, Core.rowsOf(o), v), say: v => v + ' in', band: gap[1] ? () => gap : null })
+    if (nowRows > 1) slider(p, 'apart', 'Between rows', { min: 1, max: Math.max(2, Math.min(120, Math.floor(room / nowRows))), get: () => Math.round(Core.shortOf(o) * 12 / FT / Core.rowsOf(o)), set: v => giveRows(o, Core.rowsOf(o), v), say: v => v + ' in', band: gap[1] ? () => gap : null })
     slider(p, 'len', 'Row length', { min: .5, max: Math.max(.5, limit / FT), step: .25, get: () => feet(long()), set: v => reshape(o, o.x, o.y, wide ? v * FT : o.w, wide ? o.h : v * FT), say: v => v + ' ft' })
   }
   const count = el('input', { type: 'number', min: 1, max: 6000, step: 1, ariaLabel: 'Plants' }); count.dataset.k = 'n'
@@ -501,6 +572,7 @@ function planter(p, o) {
 }
 function notes(p, o) { const t = el('textarea', { rows: 3, value: o.notes || '', ariaLabel: 'Notes', placeholder: 'Notes' }); t.dataset.k = 'notes'; t.onchange = () => change(() => { if (t.value.trim()) o.notes = t.value; else delete o.notes }); p.append(t) }
 function actions(p, o, guideToo) { const l = el('div', { className: 'line foot' }); p.append(l); if (guideToo) control(l, 'Growing guide', () => browse(o)); if (!o.pts && o.kind !== 'Label') control(l, 'Copy', () => change(() => duplicate(o))); control(l, 'Remove', () => erase(o)) }
+const show2 = (p, fn) => { const t = el('p', { className: 'soft' }); p.append(t); show(() => { t.textContent = fn() }) }
 function rows(p, list) {
   for (const a of list) {
     const b = el('button', { type: 'button', className: 'crop', onclick: () => { selected = a.id; tool = 'Move'; shell() } }), r = plan(a)
@@ -509,16 +581,24 @@ function rows(p, list) {
 }
 /* Beds, trees, buildings, drawings. */
 function thing(p, o) {
-  if (o.pts) { title(p, { name: extras[o.kind] || o.kind }); $('.name', p).disabled = true; if (o.kind !== 'Path' && o.kind !== 'Pencil') p.append(el('p', { textContent: distance(o).toFixed(1) + ' ft long' })); return actions(p, o) }
+  if (o.pts) {
+    title(p, { name: kindName(o) }); $('.name', p).disabled = true
+    if (['Line', 'Measure', 'Fence', 'Edging'].includes(o.kind)) show2(p, () => distance(o).toFixed(1) + ' ft long')
+    if (o.kind === 'Path') slider(p, 'size', 'Width', { min: 10, max: 400, step: 5, get: () => o.size || 36, set: v => { o.size = v }, say: v => feet(v) + ' ft' })
+    const list = { Path: Scenery.grounds, Fence: Scenery.fences, Edging: Scenery.edgings }[o.kind]; if (list) tiles(p, o.kind, list, o.style || 'path', k => change(() => { o.style = k }))
+    return actions(p, o)
+  }
   title(p, o); if (o.kind) return actions(p, o)
-  for (const [k, n, max] of [['w', 'Width', W()], ['h', 'Depth', H()]]) slider(p, k, n, { min: .5, max: max / FT, step: .25, get: () => feet(o[k]), set: v => reshape(o, o.x, o.y, k === 'w' ? v * FT : o.w, k === 'h' ? v * FT : o.h), say: v => v + ' ft' })
+  for (const [k, n, max] of [['w', 'Width', Math.max((isBed(o) ? 50 : 20) * FT, o.w)], ['h', o.k === 7 ? 'Height' : 'Depth', Math.max((isBed(o) ? 30 : 20) * FT, o.h)]]) slider(p, k, n, { min: .5, max: max / FT, step: .25, get: () => feet(o[k]), set: v => reshape(o, o.x, o.y, k === 'w' ? v * FT : o.w, k === 'h' ? v * FT : o.h), say: v => v + ' ft' })
   if (isBed(o)) {
     const m = el('div', { className: 'meter' }, el('i')), t = el('p', { className: 'note' }), list = Core.kids(items(), o); p.append(m, t)
     show(() => { const area = o.w * o.h / 400, need = Core.peak(o, items(), garden(), year), c = crowded(o); m.firstChild.style.width = Math.min(100, need / area * 100) + '%'; m.classList.toggle('over', !!c); t.className = 'note ' + (c ? 'warn' : ''); t.textContent = need ? 'At its fullest, plants need ' + +need.toFixed(1) + ' of ' + +area.toFixed(1) + ' sq ft.' : +area.toFixed(1) + ' sq ft, nothing planned yet.' })
     control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => setTool('Plant'), false, 'save')
     rows(p, list.sort((a, b) => (plan(a).out || '9') < (plan(b).out || '9') ? -1 : 1))
     const dry = list.map(a => [plan(a).water, a.name]).sort((a, b) => a[0] - b[0])[0]; if (dry) p.append(el('p', { className: 'soft', textContent: 'Water every ' + (dry[0] > 1 ? dry[0] + ' days' : 'day') + ', set by the ' + dry[1].toLowerCase() + '.' }))
-  } else if (guide(o)?.tree) { const c = crowdTree(o); if (c) p.append(el('p', { className: 'soft', textContent: c })) }
+    const e = fold(p, 'edge', 'Edging'); tiles(e, 'Edging', { ...Scenery.edgings, none: 'None' }, o.edge || 'board', k => change(() => { if (k === 'board') delete o.edge; else o.edge = k }))
+  } else if (o.k === 7) tiles(p, 'Structure', Scenery.structures, o.style, k => change(() => { const s = Scenery.structures[k]; if (o.name === Scenery.structures[o.style]?.name) o.name = s.name; o.style = k; o.w = s.w; o.h = s.h; bound(o) }))
+  else if (guide(o)?.tree) { const c = crowdTree(o); if (c) p.append(el('p', { className: 'soft', textContent: c })) }
   notes(fold(p, 'notes', o.notes ? 'Notes ✓' : 'Notes'), o); actions(p, o, grows(o))
 }
 const crowdTree = o => { const g = guide(o); return g.name + ' trees want ' + Plants.inches(g.gap) + ' between them. This one is drawn ' + feet(o.w) + ' ft wide.' }
@@ -529,8 +609,6 @@ function overview(p) {
   p.append(el('div', { className: 'who' }, i))
   if (!s.lastFrost || !s.firstFrost) p.append(el('p', { className: 'note', textContent: 'Start here: planting, sprouting and harvest dates are all counted from these two. Search “average frost dates” with your zip code.' }))
   frostFields(p)
-  const size = el('div', { className: 'when' }, el('span', { textContent: 'Size in feet' })); p.append(size)
-  for (const [k, n] of [['w', 'Garden width'], ['h', 'Garden depth']]) { const e = el('input', { type: 'number', min: 4, max: 200, step: 1, value: s[k], ariaLabel: n }); e.dataset.k = 'g' + k; e.onchange = () => { if (!e.checkValidity() || !e.value) { e.value = s[k]; return } change(() => { s[k] = +e.value; for (const o of items()) if (o.pts) o.pts = o.pts.map(([x, y]) => [clamp(x, 0, W()), clamp(y, 0, H())]); else if (isPlant(o) && o.parent) continue; else reshape(o, o.x, o.y, o.w, o.h) }) }; size.append(e) }
   p.append(el('div', { className: 'soft', textContent: 'Soil' })); choice(p, 'Soil', [['sandy', 'Sandy'], ['loam', 'Loam'], ['clay', 'Clay']], s.soil, v => { s.soil = v })
   const l = el('div', { className: 'line' }); p.append(l); control(l, '＋ Draw a bed', () => setTool('Bed'), tool === 'Bed'); control(l, '＋ Add plants', () => setTool('Plant'))
   const have = growing(), todoPicks = Plants.list().filter(a => picked(a.id) && !have.has(a.id))
@@ -555,43 +633,71 @@ function season_() {
 /* ---------- touch and mouse ---------- */
 function point(e) { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(map.getScreenCTM().inverse()); return [Math.round(p.x), Math.round(p.y)] }
 function finish(o, keep) { selected = o?.id; if (!keep) tool = 'Move'; save(); shell() }
+const ends = ['Fence', 'Edging'], fingers = new Map(); let pinch
+/* Lines snap to the end of a neighbor so corners meet, then to 3 inches, and straighten when nearly level. */
+function catchEnd(x, y, from, not) {
+  const reach = 16 * U()
+  for (const o of items()) if (ends.includes(o.kind) && o !== not) for (const q of [o.pts[0], o.pts.at(-1)]) if (Math.hypot(q[0] - x, q[1] - y) < reach) return [...q]
+  if (from) { if (Math.abs(y - from[1]) < Math.abs(x - from[0]) * .06) y = from[1]; else if (Math.abs(x - from[0]) < Math.abs(y - from[1]) * .06) x = from[0]; return [x === from[0] ? x : snap(x), y === from[1] ? y : snap(y)] }
+  return [snap(x), snap(y)]
+}
+/* What a plain tap does with the current tool. Undefined when the tool draws by dragging. */
+function tapFor(t, o, x, y) {
+  if (t === 'Erase') return () => o && erase(o)
+  if (t === 'Water') return () => o && !o.kind && o.k !== 7 && water(o)
+  if (t === 'Harvest') return () => { if (o && grows(o)) harvestLog(o); else if (isBed(o)) toast('Tap a planting inside the bed.') }
+  if (t === 'Label') return () => { snapshot(); const a = { id: uid(), t: 0, kind: 'Label', x, y, name: 'New note' }; items().push(a); finish(a); $('#ins input[type=text]')?.select() }
+  if (t === 'Tree') return () => { snapshot(); const s = decor.k === 7 ? Scenery.structures[decor.style] : { w: 150, h: decor.k === 5 ? 110 : 150 }, a = make(decor.k, x, y, s.w, s.h, decor.name === 'Shade tree' ? 'Tree' : decor.name, decor.style ? { style: decor.style } : {}); nest(a); bound(a); items().push(a); finish(a) }
+  if (t === 'Plant' && (into || !crop)) return () => { into = under(x, y)?.id || null; shell() }
+  if (t === 'Plant' && placing === 'One') return () => { snapshot(); const s = wide(crop), a = addPlant(under(x, y), x, y, s, s, 1, crop); finish(a, true); report(a) }
+  if (t === 'Move') return () => { selected = o?.id || null; render() }
+}
+function letGo() { if (!drag) return; const c = drag.changed; drag = null; if (frame) { cancelAnimationFrame(frame); frame = null } if (c) { doc = past.pop(); render() } }
 map.onpointerdown = e => {
-  if (drag || e.button !== 0) return
-  const [x, y] = point(e), t = active(), handle = e.target.closest('[data-h]')?.dataset.h
+  if (e.pointerType === 'touch') {
+    fingers.set(e.pointerId, [e.clientX, e.clientY])
+    if (fingers.size === 2) { letGo(); pinch = spanOf(); for (const id of fingers.keys()) try { map.setPointerCapture(id) } catch {} return }
+    if (fingers.size > 2) return
+  }
+  if (drag || pinch || e.button > 1) return
+  if (e.button === 1) e.preventDefault()
+  const [x, y] = point(e), t = active(), handle = e.button === 0 && e.target.closest('[data-h]')?.dataset.h
   let o = handle ? sel() : by(e.target.closest('[data-id]')?.dataset.id)
   if (t === 'Move' && !handle && isPlant(o) && by(o.parent)) { const here = sel(); if (!here || here.id !== o.parent && here.parent !== o.parent) o = by(o.parent) }
-  if (t === 'Erase') { if (o) erase(o); return }
-  if (t === 'Water') { if (o && !o.kind) water(o); return }
-  if (t === 'Harvest') { if (o && !o.kind) isBed(o) ? toast('Tap a planting inside the bed.') : harvestLog(o); return }
-  if (t === 'Move' && !o) { if (selected) { selected = null; render() } return }
-  if (t === 'Label' || t === 'Tree') {
-    snapshot(); const k = { Roses: 5, Greenhouse: 4 }[decor] || 3, a = t === 'Label' ? { id: uid(), t: 0, kind: 'Label', x, y, name: 'New note' } : make(k, x, y, Math.min(150, W() / 2, H() / 2 * 1.3), Math.min(k === 5 ? 110 : 150, H() / 2), decor)
-    bound(a); items().push(a); finish(a); if (t === 'Label') $('#ins input[type=text]')?.select(); return
-  }
-  if (t === 'Plant') {
-    const b = under(x, y); if (into || !crop) { into = b?.id || null; shell(); return }
-    if (placing === 'One') { snapshot(); const s = wide(crop), a = addPlant(under(x, y), x, y, s, s, 1, crop); finish(a, true); report(a); return }
-  }
   map.setPointerCapture(e.pointerId)
-  drag = { x, y, t, o, pid: e.pointerId, handle, b: under(x, y), orig: structuredClone(o), kids: isBed(o) ? structuredClone(inside(o)) : [] }
+  const tap = tapFor(t, o, x, y), base = { x, y, t, o, pid: e.pointerId, handle, cx: e.clientX, cy: e.clientY, tap }
+  /* Open ground pans. By touch, so does anything not selected yet, so looking around never moves a bed by accident. */
+  if (e.button === 1 || !handle && tap && (t !== 'Move' || !o || o.kind === 'Path' && o.id !== selected || e.pointerType === 'touch' && o.id !== selected)) { drag = { ...base, pan: { ...cam } }; return }
+  drag = { ...base, b: under(x, y), orig: structuredClone(o), kids: isBed(o) ? structuredClone(contents(o)) : [] }
   if (t === 'Move') return
   snapshot(); drag.changed = true
   if (t === 'Bed') drag.o = addBed(x, y, 160, 80)
   else if (t === 'Plant') { const b = drag.b, w = b?.w || 120; drag.o = addPlant(b, b?.x ?? x, y, w, thick(crop), Core.fits(w, spacing), crop, { space: spacing }) }
-  else { drag.o = { id: uid(), t: 0, kind: t, pts: [[x, y]] }; items().push(drag.o) }
+  else { const o = drag.o = { id: uid(), t: 0, kind: t, pts: [ends.includes(t) ? catchEnd(x, y) : [x, y]] }; if (t === 'Path') Object.assign(o, { style: brush, size: brushSize() }); if (ends.includes(t)) o.style = decor.style; items().push(o); if (t === 'Path') drawMap() }
 }
+function spanOf() { const [a, b] = [...fingers.values()]; return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, d: Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])) } }
+function lift(e) { fingers.delete(e.pointerId); if (pinch) { if (fingers.size < 2) pinch = fingers.size ? 'ending' : null; return true } }
 let frame, lastMove
-map.onpointermove = e => { if (!drag || drag.pid !== e.pointerId) return; if (['Path', 'Pencil', 'Line'].includes(drag.t)) return moveTo(e); lastMove = e; frame ??= requestAnimationFrame(() => { frame = null; if (drag) moveTo(lastMove) }) }
+map.onpointermove = e => {
+  if (fingers.has(e.pointerId)) fingers.set(e.pointerId, [e.clientX, e.clientY])
+  if (pinch) { if (pinch !== 'ending' && fingers.size >= 2) { const n = spanOf(), was = pinch; pinch = n; zoomBy(was.d / n.d, n.x, n.y); pan(was.x - n.x, was.y - n.y) } return }
+  if (!drag || drag.pid !== e.pointerId) return
+  if (['Path', 'Pencil', 'Line'].includes(drag.t) || freehand && ends.includes(drag.t)) return moveTo(e)
+  lastMove = e; frame ??= requestAnimationFrame(() => { frame = null; if (drag) moveTo(lastMove) })
+}
 function moveTo(e) {
-  let [x, y] = point(e); const { o, orig, handle, b, t } = drag, dx = x - drag.x, dy = y - drag.y
-  if (!drag.moved && Math.hypot(dx, dy) < 4) return
+  const px = e.clientX - drag.cx, py = e.clientY - drag.cy
+  if (!drag.moved && Math.hypot(px, py) < (e.pointerType === 'touch' ? 8 : 4)) return
   drag.moved = true
+  if (drag.pan) { cam = { ...drag.pan }; pan(-px, -py); return }
+  let [x, y] = point(e); const { o, orig, handle, b, t } = drag, dx = x - drag.x, dy = y - drag.y
   if (!drag.changed) { snapshot(); drag.changed = true }
-  if (t === 'Bed' || handle) {
+  if (handle?.[0] === 'p') { const i = +handle.slice(1); restore(o, orig); o.pts[i] = catchEnd(x, y, o.pts[i ? i - 1 : 1], o) }
+  else if (t === 'Bed' || handle) {
     if (orig) { restore(o, orig); for (const k of drag.kids) restore(by(k.id), k) }
     const [u, v] = handle ? handle.split(',').map(Number) : [1, 1], ax = handle ? orig.x - u * orig.w / 2 : snap(drag.x), ay = handle ? orig.y - v * orig.h / 2 : snap(drag.y)
-    x = clamp(snap(x), 0, W()); y = clamp(snap(y), 0, H())
-    const w = clamp(Math.abs(x - ax), 5, W()), h = clamp(Math.abs(y - ay), 5, H())
+    x = snap(x); y = snap(y)
+    const w = clamp(Math.abs(x - ax), 5, 200 * FT), h = clamp(Math.abs(y - ay), 5, 200 * FT)
     reshape(o, ax + (x < ax ? -1 : 1) * w / 2, ay + (y < ay ? -1 : 1) * h / 2, w, h)
   } else if (t === 'Plant') {
     if (b) { x = clamp(x, b.x - b.w / 2, b.x + b.w / 2); y = clamp(y, b.y - b.h / 2, b.y + b.h / 2) }
@@ -604,27 +710,30 @@ function moveTo(e) {
     else {
       restore(o, orig); for (const k of drag.kids) restore(by(k.id), k)
       if (isPlant(o)) { const to = under(orig.x + dx, orig.y + dy); if (to) o.parent = to.id; else delete o.parent }
-      if (o.kind) { o.x = orig.x + dx; o.y = orig.y + dy; bound(o) } else reshape(o, orig.x + dx, orig.y + dy, o.w, o.h)
+      if (o.kind) { o.x = orig.x + dx; o.y = orig.y + dy; bound(o) } else { if (o.k === 7) { delete o.parent; o.x = orig.x + dx; o.y = orig.y + dy; nest(o) } reshape(o, orig.x + dx, orig.y + dy, o.w, o.h) }
     }
   } else if (t === 'Measure') o.pts[1] = [x, y]
-  else if (Math.hypot(x - o.pts.at(-1)[0], y - o.pts.at(-1)[1]) >= 3) o.pts.push([x, y])
+  else if (ends.includes(t) && !freehand) o.pts[1] = catchEnd(x, y, o.pts[0], o)
+  else if (Math.hypot(x - o.pts.at(-1)[0], y - o.pts.at(-1)[1]) >= (t === 'Path' ? Math.max(6, o.size * .12) : Math.max(3, 3 * cam.s))) o.pts.push([x, y])
   if (t === 'Move' && !handle) selected = o.id
   if (t === 'Move') refresh()
   drawMap()
+  if (ends.includes(o.kind) || o.kind === 'Measure') $('#tip').textContent = distance(o).toFixed(1) + ' ft'
   if (!o.kind) $('#tip').textContent = feet(o.w) + ' × ' + feet(o.h) + ' ft' + (isPlant(o) ? ' · ' + o.n + (o.n > 1 ? ' plants' : ' plant') + (o.rows ? ' in ' + o.rows + ' rows' : '') : '')
 }
 map.onpointerup = e => {
-  if (!drag || e.pointerId !== drag.pid) return
+  if (lift(e) || !drag || e.pointerId !== drag.pid) return
   if (frame) { cancelAnimationFrame(frame); frame = null; moveTo(lastMove) }
-  const { changed, o, t } = drag; drag = null
-  if (o.pts && t !== 'Move') { if (o.pts.length === 1) { doc = past.pop(); render() } else save(); return }
+  const { changed, o, t, moved, tap, pan: panned } = drag; drag = null
+  if (panned) { if (!moved && e.button === 0) tap?.(); return }
+  if (o.pts && t !== 'Move') { if (t === 'Path' ? false : o.pts.length === 1 || ends.includes(t) && distance(o) < .25) { doc = past.pop(); render(); if (ends.includes(t)) toast('Drag to draw it, from one end to the other.') } else save(); return }
   if (changed) { finish(o); if (t === 'Plant') report(o) } else { selected = o.id; render() }
 }
-map.onpointercancel = () => { if (!drag) return; const c = drag.changed; drag = null; if (c) { doc = past.pop(); render() } }
-map.onfocus = null
-$('#zoom').onclick = e => { const b = e.target.closest('button'); if (!b) return; zoom = clamp(zoom * (b.ariaLabel === 'Zoom in' ? 1.4 : 1 / 1.4), 1, 4); if (zoom < 1.1) zoom = 1; const v = $('#viewport'), cx = (v.scrollLeft + v.clientWidth / 2) / v.scrollWidth, cy = (v.scrollTop + v.clientHeight / 2) / v.scrollHeight; map.style.setProperty('--z', zoom); v.scrollTo(cx * v.scrollWidth - v.clientWidth / 2, cy * v.scrollHeight - v.clientHeight / 2) }
+map.onpointercancel = e => { if (!lift(e)) letGo() }
+map.addEventListener('focusin', e => { const o = by(e.target.closest('[data-id]')?.dataset.id); if (o && e.target.matches(':focus-visible')) bring(o) })
+$('#zoom').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.id === 'fit') { cam = null; drawMap() } else zoomBy(b.ariaLabel === 'Zoom in' ? 1 / 1.4 : 1.4) }
 function report(o) { const c = crowded(o) || by(o.parent) && crowded(by(o.parent)), r = Core.rotation(garden(), year, o); if (c) toast(c.text, true); else if (r) toast(r.name + ' (same family) grew here in ' + r.year + '. Consider another bed.') }
-function locate(o) { selected = o.id; tool = 'Move'; go('Garden'); requestAnimationFrame(() => nodes.get(o.id)?.g.scrollIntoView({ block: 'nearest', inline: 'center' })) }
+function locate(o) { selected = o.id; tool = 'Move'; go('Garden'); requestAnimationFrame(() => bring(o)) }
 
 /* ---------- logging ---------- */
 function water(o) {
@@ -784,10 +893,10 @@ function execute(s) {
   if (m = s.match(/^(?:show|open|go to|switch to) (?:the )?(.+)$/i)) { const hit = order().find(([, g]) => Plants.lower(g.settings.name) === Plants.lower(m[1])); if (!hit) throw Error('There’s no garden called ' + m[1] + '.'); visit(hit[0]); go('Garden'); return 'Opened ' + hit[1].settings.name }
   if (m = s.match(/^(add|create|draw|make|resize)(?: a)?\s+(?:bed\s+)?(?:(.*?)\s+to\s+)?(\d+(?:\.\d+)?)\s*(?:ft|feet|')?\s*(?:x|×|by)\s*(\d+(?:\.\d+)?)\s*(?:ft|feet|')?(?:\s*bed)?(?:\s+(?:called |named )?(.+))?$/i)) {
     const w = +m[3] * FT, h = +m[4] * FT
-    if (w < 5 || h < 5 || w > W() || h > H()) throw Error('Use a size between 0.25 × 0.25 and ' + garden().settings.w + ' × ' + garden().settings.h + ' ft.')
+    if (w < 5 || h < 5 || w > 200 * FT || h > 200 * FT) throw Error('Use a size between 0.25 and 200 ft.')
     if (m[1].toLowerCase() === 'resize') { const name = m[2] === 'bed' ? '' : m[2]; a = target(name && !items().some(o => Plants.lower(o.name) === Plants.lower(name)) && items().some(o => Plants.lower(o.name) === 'bed ' + Plants.lower(name)) ? 'Bed ' + name : name, isBed); change(() => reshape(a, a.x, a.y, w, h)) } else {
-      let spot; outer: for (let y = h / 2 + 10; y <= H() - h / 2; y += 10) for (let x = w / 2 + 10; x <= W() - w / 2; x += 10) if (!items().some(o => !o.kind && Math.abs(o.x - x) < (o.w + w) / 2 + 8 && Math.abs(o.y - y) < (o.h + h) / 2 + 8)) { spot = [x, y]; break outer }
-      if (!spot) throw Error('There’s no open space that size. Draw the bed where you want it.')
+      const e = spread(); let spot; outer: for (let y = e.t + h / 2 + 10; y <= e.b - h / 2; y += 10) for (let x = e.l + w / 2 + 10; x <= e.r - w / 2; x += 10) if (!items().some(o => !o.kind && Math.abs(o.x - x) < (o.w + w) / 2 + 8 && Math.abs(o.y - y) < (o.h + h) / 2 + 8)) { spot = [x, y]; break outer }
+      spot ??= [e.r + w / 2 + 20, e.t + h / 2 + 10]
       change(() => { a = addBed(...spot, w, h, m[5]) })
     }
   } else if (m = s.match(/^water(?: (?:the )?(.+))?$/i)) { a = target(m[1], o => isBed(o) || grows(o)); water(a); return '' }
@@ -816,6 +925,7 @@ document.addEventListener('keydown', e => {
   if (typing) return
   if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? step(future, past) : step(past, future); return }
   if (page !== 'Garden') return
+  if (!mod && ['+', '=', '-', '0'].includes(k)) { if (k === '0') { cam = null; drawMap() } else zoomBy(k === '-' ? 1.4 : 1 / 1.4); return }
   const o = node ? by(node.dataset.id) : e.target === document.body ? sel() : null
   if (!o) return
   if (['enter', ' '].includes(k) && node) { e.preventDefault(); const t = active(); if (t === 'Water' && !o.kind) water(o); else if (t === 'Harvest' && grows(o)) harvestLog(o); else if (t === 'Erase') erase(o); else { selected = o.id; if (tool !== 'Move') setTool('Move'); else render() } return }

@@ -21,7 +21,8 @@ const isMonthDay = s => typeof s === 'string' && isDate('2024-' + s)
 const inYear = (md, year) => key(day(year + '-' + md))
 
 /* ---------- checking saved data ---------- */
-const HEX = /^#[0-9a-f]{6}$/i, KINDS = ['Path', 'Pencil', 'Line', 'Measure'], UNITS = ['lb', 'oz', 'count', 'stems', 'kg']
+const HEX = /^#[0-9a-f]{6}$/i, KINDS = ['Path', 'Pencil', 'Line', 'Measure', 'Fence', 'Edging'], WORD = /^[a-z]{2,12}$/, FAR = 1000 * FT, UNITS = ['lb', 'oz', 'count', 'stems', 'kg']
+const place = v => clamp(v, -FAR, FAR)
 const str = (v, max = 2000) => typeof v === 'string' ? v.slice(0, max) : undefined
 const num = Number.isFinite
 function cleanItem(o) {
@@ -29,12 +30,15 @@ function cleanItem(o) {
   const base = { id: str(o.id, 80) || uid(), t: num(o.t) ? o.t : 0 }
   if (KINDS.includes(o.kind)) {
     if (!Array.isArray(o.pts) || !o.pts.length || !o.pts.every(p => Array.isArray(p) && p.length === 2 && p.every(num))) return
-    return { ...base, kind: o.kind, pts: o.pts }
+    return { ...base, kind: o.kind, pts: o.pts.map(p => p.map(place)), ...(WORD.test(o.style) ? { style: o.style } : {}), ...(o.size >= 4 && o.size <= 600 ? { size: o.size } : {}) }
   }
   if (!num(o.x) || !num(o.y)) return
   if (o.kind === 'Label') return { ...base, kind: 'Label', x: o.x, y: o.y, name: str(o.name, 140) || 'Note' }
-  if (o.kind || !Number.isInteger(o.k) || o.k < 0 || o.k > 6 || !(o.w > 0 && o.w <= MAX) || !(o.h > 0 && o.h <= MAX)) return
+  if (o.kind || !Number.isInteger(o.k) || o.k < 0 || o.k > 7 || !(o.w > 0 && o.w <= MAX) || !(o.h > 0 && o.h <= MAX)) return
   const a = { ...base, k: o.k, x: o.x, y: o.y, w: o.w, h: o.h, name: str(o.name, 140) || 'Unnamed' }
+  a.x = place(o.x); a.y = place(o.y)
+  if (WORD.test(o.style)) a.style = o.style
+  if (WORD.test(o.edge)) a.edge = o.edge
   if (o.k < 3) { a.rows = clamp(Math.round(o.rows) || 1, 1, 40); a.gap = o.gap >= 1 ? o.gap : 12 }
   if (o.plant) Object.assign(a, { plant: true, n: clamp(Math.round(o.n) || 1, 1, 6000), color: HEX.test(o.color) ? o.color : '#829250' })
   if (str(o.parent, 80)) a.parent = o.parent

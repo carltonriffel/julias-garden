@@ -141,3 +141,17 @@ test('calendar file', () => {
   const t = C.calendarFile(garden([plant('p', 'Basil, sweet', 1, { sow: '2027-05-01' })]), '2027', '20270101T000000Z')
   eq.match(t, /DTSTART;VALUE=DATE:20270501\r\nDTEND;VALUE=DATE:20270502\r\nSUMMARY:Sow Basil\\, sweet/)
 })
+
+test('fences, edging, ground and structures survive saving, and bad ones do not', () => {
+  const pts = [[0, 0], [-300, 40]], list = [{ id: 'f', kind: 'Fence', style: 'sticks', pts }, { id: 'g', kind: 'Path', style: 'woods', size: 160, pts }, { id: 'e', kind: 'Edging', style: 'stone', pts }, { id: 't', k: 7, style: 'teepee', name: 'T', x: -50, y: 5, w: 60, h: 80 }, bed('b', 240, 80, { edge: 'brick' })]
+  const out = S(C.clean(doc(structuredClone(list))).doc).items
+  eq.deepEqual(out.map(o => [o.style, o.size, o.edge]), [['sticks', undefined, undefined], ['woods', 160, undefined], ['stone', undefined, undefined], ['teepee', undefined, undefined], [undefined, undefined, 'brick']])
+  const bad = S(C.clean(doc([{ id: 'x', kind: 'Fence', style: '"><script>', size: 1e9, pts }])).doc).items[0]; eq.equal(bad.style, undefined); eq.equal(bad.size, undefined)
+})
+test('every surface, fence, edging and structure draws, the same way each time', () => {
+  const Y = require('../js/scenery.js'), pts = [[0, 0], [100, 20], [100, 200]]
+  const each = (list, fn) => { for (const k in list) { const a = fn(k); eq.ok(a.length > 50 && !/NaN|undefined/.test(a), k); eq.equal(a, fn(k)) } }
+  each(Y.grounds, k => Y.ground(pts, k, Y.grounds[k].size, 'a')); each(Y.grounds, k => Y.ground([[5, 5]], k, 60, 'a')); each(Y.fences, k => Y.fence(pts, k, 'a')); each(Y.edgings, k => Y.edging(pts, k, 'a', true)); each(Y.structures, k => Y.structure(k, 60, 60))
+  for (const [kind, l] of [['Path', Y.grounds], ['Fence', Y.fences], ['Edging', Y.edgings], ['Structure', Y.structures]]) each(l, k => Y.thumb(kind, k))
+  eq.ok(Y.ground([[0, 0], [20000, 0]], 'woods', 400, 'a').length < 400000)
+})
