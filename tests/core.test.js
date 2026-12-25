@@ -2,7 +2,7 @@ const test = require('node:test'), eq = require('node:assert/strict')
 const C = require('../js/core.js'), P = require('../js/plants.js'), Looks = require('../js/looks.js')
 const bed = (id, w = 240, h = 80, more) => ({ id, t: 1, k: 6, x: 200, y: 100, w, h, name: id, ...more })
 const plant = (id, name, n, more) => ({ id, t: 1, k: 6, plant: true, x: 200, y: 100, w: 240, h: 18, name, n, color: '#aabbcc', ...more })
-const garden = (items = [], logs = [], more) => ({ settings: { t: 1, made: 1, name: 'G', w: 50, h: 24, soil: 'loam', ...more }, seasons: { 2027: { items, logs, gone: {} } } })
+const garden = (items = [], logs = [], more) => ({ settings: { t: 1, made: 1, name: 'G', w: 50, h: 24, soil: 'loam', ...more }, seasons: { 2027: { items, logs, gone: {} } }, picks: [], picksGone: {} })
 const doc = (items, logs) => ({ ...C.blank(), gardens: { g: garden(items, logs) } })
 const frost = { lastFrost: '04-10', firstFrost: '11-05' }
 const edit = (d, fn, now) => { const n = structuredClone(d); fn(n); return C.stamp(d, n, now) }
@@ -78,6 +78,11 @@ test('gardens merge, delete and come back', () => {
   eq.deepEqual(Object.keys(m.gardens).sort(), ['g', 'x', 'y'])
   const cut = edit(m, d => { delete d.gardens.x }, 20); eq.ok(!C.merge(m, cut).gardens.x); eq.ok(!C.merge(cut, m).gardens.x)
   const back = C.stamp(cut, structuredClone(m), 30); eq.ok(C.merge(cut, back).gardens.x); eq.ok(C.merge(back, cut).gardens.x)
+})
+test('plant lists merge, and a removed plant stays removed', () => {
+  const base = doc([bed('b')]), a = edit(base, d => d.gardens.g.picks.push({ id: 'kale' }), 10), b = edit(base, d => d.gardens.g.picks.push({ id: 'garlic' }), 11), m = C.merge(a, b), P2 = d => d.gardens.g.picks.map(o => o.id).sort()
+  eq.deepEqual(P2(m), ['garlic', 'kale']); const cut = edit(m, d => { d.gardens.g.picks = d.gardens.g.picks.filter(o => o.id !== 'kale') }, 20); eq.deepEqual(P2(C.merge(m, cut)), ['garlic']); eq.deepEqual(P2(C.merge(cut, m)), ['garlic'])
+  const old = structuredClone(m); delete old.gardens.g.picks; delete old.gardens.g.picksGone; eq.deepEqual(P2(C.merge(m, C.clean(old).doc)), ['garlic', 'kale'])
 })
 test('one date moves every other date', () => {
   const g = garden([], [], frost), o = plant('t', 'Tomato', 4), r = C.plan(o, g, 2027)

@@ -6,8 +6,9 @@ Open `index.html`, or use the GitHub Pages site. There is nothing to build, but 
 
 ## Pages
 - **Garden**: the map, with a panel for whatever is selected. Change the spacing, planting date or harvest date and everything linked to it follows. The slider under the map shows the garden on any day of the year.
+- **Plant** (in the Garden toolbar) turns the panel into a searchable plant list. Tap a plant and then the map, or drag it onto a bed. Opened from a bed, each tap adds a row there.
 - **Schedule**: a timeline of every planting (drag a bar to move it), a month view, and a to-do list.
-- **Plants**: spacing and timing guides. Add your own plants here too.
+- **Plants**: spacing and timing guides. Star the ones wanted in this garden and they lead its plant list. Add your own plants here too.
 - **Journal**: watering and harvests, with totals by year.
 
 Switch gardens and seasons at the top. Each garden has its own size, soil and frost dates.

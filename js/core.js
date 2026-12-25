@@ -82,7 +82,7 @@ function cleanSeason(s) {
   return { items, logs, gone: cleanGone(s.gone), lost: s.items.length - items.length + s.logs.length - logs.length }
 }
 const blank = () => ({ v: 3, gardens: {}, gone: {}, custom: [], customGone: {} })
-const newGarden = (name, settings = {}) => ({ settings: { t: 0, made: Date.now(), w: 50, h: 24, soil: 'loam', ...settings, name }, seasons: {} })
+const newGarden = (name, settings = {}) => ({ settings: { t: 0, made: Date.now(), w: 50, h: 24, soil: 'loam', ...settings, name }, seasons: {}, picks: [], picksGone: {} })
 const newSeason = () => ({ items: [], logs: [], gone: {} })
 function cleanGarden(g) {
   if (!g || !g.seasons || typeof g.seasons !== 'object') return null
@@ -93,6 +93,8 @@ function cleanGarden(g) {
     if (!c) return null
     lost += c.lost; delete c.lost; out.seasons[y] = c
   }
+  /* The plants she has put on this garden's list, planted or not. */
+  const seen = new Set(); out.picks = (Array.isArray(g.picks) ? g.picks : []).filter(a => a && str(a.id, 80) && !seen.has(a.id) && seen.add(a.id)).map(a => ({ id: str(a.id, 80), t: num(a.t) ? a.t : 0 })); out.picksGone = cleanGone(g.picksGone)
   return { garden: out, lost }
 }
 /* Returns a safe copy of a saved garden book, or null when it can't be read. `lost` counts entries that had to be dropped.
@@ -116,7 +118,7 @@ function fromV1(d, today, fallback = +today.slice(0, 4)) {
   for (const o of s.items) if (o.sow && o.sow <= today && !o.planted) o.planted = o.sow
   const years = [...s.items.flatMap(o => [o.sow, o.date]), ...s.logs.map(l => l.date)].filter(Boolean).map(v => +v.slice(0, 4))
   const year = years.length ? Math.max(...years) : fallback, doc = blank()
-  doc.gardens.home = { settings: { t: 0, made: 0, name: 'Home garden', w: 50, h: 24, soil: 'loam' }, seasons: { [year]: s } }
+  doc.gardens.home = { settings: { t: 0, made: 0, name: 'Home garden', w: 50, h: 24, soil: 'loam' }, seasons: { [year]: s }, picks: [], picksGone: {} }
   return { doc, year: String(year), lost }
 }
 /* Old picture beds become a plain bed with rows in it. */
@@ -138,7 +140,7 @@ function expand(s) {
 const sameItem = (a, b) => JSON.stringify(sortKeys({ ...a, t: 0 })) === JSON.stringify(sortKeys({ ...b, t: 0 }))
 function sortKeys(v) { return Array.isArray(v) ? v.map(sortKeys) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => [k, sortKeys(v[k])])) : v }
 const byId = (a, b) => a.id < b.id ? -1 : 1
-const canon = d => JSON.stringify(sortKeys({ ...d, custom: [...d.custom].sort(byId), gardens: Object.fromEntries(Object.entries(d.gardens).map(([id, g]) => [id, { ...g, seasons: Object.fromEntries(Object.entries(g.seasons).map(([y, s]) => [y, { ...s, items: [...s.items].sort(byId), logs: [...s.logs].sort(byId) }])) }])) }))
+const canon = d => JSON.stringify(sortKeys({ ...d, custom: [...d.custom].sort(byId), gardens: Object.fromEntries(Object.entries(d.gardens).map(([id, g]) => [id, { ...g, picks: [...g.picks].sort(byId), seasons: Object.fromEntries(Object.entries(g.seasons).map(([y, s]) => [y, { ...s, items: [...s.items].sort(byId), logs: [...s.logs].sort(byId) }])) }])) }))
 const same = (a, b) => canon(a) === canon(b)
 function stampList(before, after, gone, now) {
   const old = new Map(before.map(o => [o.id, o]))
@@ -159,6 +161,7 @@ function stamp(before, after, now = Date.now()) {
       q.gone = { ...p.gone, ...q.gone }
       stampList(p.items, q.items, q.gone, now); stampList(p.logs, q.logs, q.gone, now)
     }
+    a.picksGone = { ...b.picksGone, ...a.picksGone }; stampList(b.picks || [], a.picks ??= [], a.picksGone, now)
     a.settings.t = old && sameItem(b.settings, a.settings) ? b.settings.t : Math.max(now, b.settings.t + 1, (after.gone[id] || 0) + 1)
     delete after.gone[id]
   }
@@ -166,7 +169,7 @@ function stamp(before, after, now = Date.now()) {
   stampList(before.custom, after.custom, after.customGone, now)
   return after
 }
-const latest = g => Math.max(g.settings.t, ...Object.values(g.seasons).flatMap(s => [...s.items.map(o => o.t), ...s.logs.map(o => o.t), ...Object.values(s.gone)]))
+const latest = g => Math.max(g.settings.t, ...(g.picks || []).map(o => o.t), ...Object.values(g.picksGone || {}), ...Object.values(g.seasons).flatMap(s => [...s.items.map(o => o.t), ...s.logs.map(o => o.t), ...Object.values(s.gone)]))
 function mergeList(a, b, gone) {
   const m = new Map(a.map(o => [o.id, o]))
   for (const o of b) { const p = m.get(o.id); if (!p || o.t > p.t || o.t === p.t && canonItem(o) > canonItem(p)) m.set(o.id, o) }
@@ -176,7 +179,8 @@ const canonItem = o => JSON.stringify(sortKeys(o))
 const mergeGone = (a, b) => { const g = { ...a }; for (const id in b) g[id] = Math.max(g[id] || 0, b[id]); return g }
 const newer = (a, b) => b.t > a.t || b.t === a.t && canonItem(b) > canonItem(a) ? b : a
 function mergeGarden(a, b) {
-  const out = { settings: newer(a.settings, b.settings), seasons: {} }
+  const picksGone = mergeGone(a.picksGone, b.picksGone), out = { settings: newer(a.settings, b.settings), seasons: {}, picks: mergeList(a.picks, b.picks, picksGone), picksGone }
+  for (const o of out.picks) delete picksGone[o.id]
   for (const y of new Set([...Object.keys(a.seasons), ...Object.keys(b.seasons)])) {
     const p = a.seasons[y] || newSeason(), q = b.seasons[y] || newSeason(), gone = mergeGone(p.gone, q.gone)
     const items = mergeList(p.items, q.items, gone), beds = new Set(items.filter(isBed).map(o => o.id))

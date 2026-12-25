@@ -101,12 +101,12 @@ function adopt(theirs) {
   doc = next; past = []; future = []
   settle(); persist(); render()
 }
-const busy = () => !!drag || live.on || dlg.open || document.activeElement?.matches('#ins :is(input:not([type=range]), textarea)')
+const busy = () => !!drag || live.on || dlg.open || document.activeElement?.matches('#ins :is(input:not([type=range], [type=search]), textarea)')
 addEventListener('storage', e => { if (e.key !== KEY || !e.newValue || e.newValue === lastRaw) return; const got = read(e.newValue); if (!got) return; if (busy()) pending = pending ? Core.merge(pending, got.doc) : got.doc; else adopt(got.doc) })
 setInterval(() => { if (pending && !busy()) { const p = pending; pending = null; adopt(p) } }, 1000)
 function snapshot() { past.push(structuredClone(doc)); if (past.length > 50) past.shift(); future = [] }
 function change(fn) { snapshot(); const r = fn(); save(); return r }
-function step(a, b) { if (!a.length) return; b.push(structuredClone(doc)); doc = a.pop(); settle(); save() }
+function step(a, b) { /* undo and redo */ if (!a.length) return; b.push(structuredClone(doc)); doc = a.pop(); settle(); save(); if (page === 'Plants') marks() }
 function status() {
   const s = $('#status'), y = Sync.state()
   s.textContent = unsaved ? 'Not saved' : Sync.on() ? y.text || 'Sync on' : fresh ? 'Example garden' : 'Saved here'
@@ -135,10 +135,10 @@ function importFile() {
 
 /* ---------- pages ---------- */
 const pages = { Garden: '#bdd0ae', Schedule: '#eacfa2', Plants: '#ebc1b6', Journal: '#d5c7dd' }
-let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, zoom = 1, crop = null, spacing = 12, ink = '#829250', placing = 'Row', decor = 'Apple', view = null, sched = 'Timeline', month
+let page = 'Garden', tool = 'Move', extra = 'Label', selected = null, drag = null, zoom = 1, crop = null, spacing = 12, ink = '#829250', placing = 'Row', find = '', into = null, decor = 'Apple', view = null, sched = 'Timeline', month
 const sel = () => by(selected)
 function go(p) { page = p; shell(); scrollTo(0, 0) }
-function setTool(t) { tool = t; page = 'Garden'; shell() }
+function setTool(t) { into = t === 'Plant' && isBed(sel()) ? selected : null; if (t === 'Plant') { selected = null; if (into) crop = null } tool = t; page = 'Garden'; shell() }
 const tools = ['Move', 'Bed', 'Plant', 'Tree', 'Path', 'More'], extras = { Label: 'Label', Measure: 'Measure', Pencil: 'Pencil', Line: 'Drip line', Erase: 'Erase', Water: 'Log water', Harvest: 'Log harvest' }
 const active = () => tool === 'More' ? extra : tool
 function shell() {
@@ -274,7 +274,8 @@ function drawMap() {
     const c = caption(o); if (c) labels += '<g transform="' + move + '">' + c + '</g>'
   }
   for (const [id, n] of nodes) if (!keep.has(id)) { n.g.remove(); nodes.delete(id) }
-  over.innerHTML = '<g pointer-events="none">' + labels + '</g>' + handles(sel())
+  const goal = by(aimed) || tool === 'Plant' && by(into)
+  over.innerHTML = (goal ? '<rect class="goal" pointer-events="none" x="' + (goal.x - goal.w / 2) + '" y="' + (goal.y - goal.h / 2) + '" width="' + goal.w + '" height="' + goal.h + '" rx="4" stroke-width="' + 4 * U() + '"/>' : '') + '<g pointer-events="none">' + labels + '</g>' + handles(sel())
   $('#gridRect').style.display = sizing() || isBed(sel()) && tool === 'Move' || drag?.handle ? '' : 'none'
   map.setAttribute('class', active() === 'Move' ? 'move' : ['Water', 'Harvest', 'Erase'].includes(active()) ? '' : 'draw')
   if (focused && document.activeElement?.dataset?.id !== focused) nodes.get(focused)?.g.focus({ preventScroll: true })
@@ -327,30 +328,108 @@ function frostFields(p) {
   }
 }
 function inspect() {
-  const p = $('#ins'), o = sel(), t = active(), focus = p.contains(document.activeElement) && document.activeElement.dataset.k
+  const p = $('#ins'), o = sel(), t = active(), was = p.contains(document.activeElement) && document.activeElement, focus = was && was.dataset.k, caret = focus === 'find' && was.selectionStart, scroll = tool === 'Plant' && p.dataset.tool === 'Plant' ? p.scrollTop : 0
   p.replaceChildren(); fresheners = []
   if (tool === 'More') { const g = el('div', { className: 'line' }); p.append(el('h3', { textContent: 'More tools' }), g); for (const [k, n] of Object.entries(extras)) control(g, n, () => { extra = k; shell() }, extra === k) }
   else if (tool === 'Tree') { p.append(el('h3', { textContent: 'Trees and more' })); pick(p, 'What to place', [...Plants.all.filter(a => a.tree).map(a => [a.name, a.name + ' tree']), ['Tree', 'Shade tree'], ['Roses', 'Rose bed'], ['Greenhouse', 'Greenhouse']], decor, v => { decor = v }) }
   else if (tool === 'Plant') plantTool(p)
   else if (tool === 'Move' && o) (isPlant(o) ? planter : thing)(p, o)
   else overview(p)
-  let tip = tool === 'Plant' ? crop ? placing === 'Row' ? 'Drag along a row, or tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick what to plant first.' : tool === 'Move' && o ? o.kind ? '' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
+  let tip = tool === 'Plant' ? into && by(into) ? 'Tap a plant to add a row to ' + by(into).name + '.' : crop ? placing === 'Row' ? 'Drag along a row, or tap a bed to fill its width.' : 'Tap to place each plant.' : 'Pick a plant from the list, or tap a bed to fill it.' : tool === 'Move' && o ? o.kind ? '' : 'Drag to move. Drag a corner to resize.' : hints[t] || ''
   $('#tip').textContent = tip
-  if (focus) $('[data-k="' + CSS.escape(focus) + '"]', p)?.focus({ preventScroll: true })
+  p.dataset.tool = tool; p.scrollTop = scroll
+  if (focus) { const i = $('[data-k="' + CSS.escape(focus) + '"]', p); i?.focus({ preventScroll: true }); if (i && caret !== false) i.setSelectionRange(caret, caret) }
 }
 function title(p, o, art) {
   const i = el('input', { type: 'text', value: o.name, ariaLabel: 'Name', maxLength: 45, className: 'name' }); i.dataset.k = 'name'
   i.onchange = () => { if (i.value.trim()) change(() => { o.name = i.value.trim() }); else i.value = o.name }
   const h = el('div', { className: 'who' }); if (art) h.innerHTML = Looks.thumb(art, 46); h.append(i); h.append(el('button', { type: 'button', textContent: '×', ariaLabel: 'Done', onclick: () => { selected = null; render() } })); p.append(h)
 }
+/* The plant list: this garden's plants first, then everything, all searchable.
+   With a bed chosen, a tap adds a row there. Otherwise a tap picks the plant up, ready to place. Dragging works either way. */
+const picked = id => garden().picks.some(a => a.id === id)
+const growing = () => { const m = new Map(); for (const o of items()) if (grows(o) && !o.over) { const g = guide(o); if (g?.id) m.set(g.id, (m.get(g.id) || 0) + (o.n || 1)) } return m }
+function togglePick(p) { const on = picked(p.id), g = garden(); change(() => { if (on) g.picks = g.picks.filter(a => a.id !== p.id); else g.picks.push({ id: p.id, t: 0 }) }); toast(p.name + (on ? ' is off the list for ' : ' is on the list for ') + g.settings.name, true) }
+const searchPlants = (q, cat = -1) => { q = Plants.lower(q); const best = Plants.match(q); return Plants.list().filter(p => (cat < 0 || p.cat === cat) && (!q || Plants.lower(p.name + ' ' + (p.aliases || '')).includes(q) || best === p)).sort((a, b) => (b === best) - (a === best) || (q ? Plants.lower(b.name).startsWith(q) - Plants.lower(a.name).startsWith(q) : 0) || a.name.localeCompare(b.name)) }
+function hold(p, how = placing) { crop = p; spacing = Plants.gapMax(p) || 12; ink = Looks.color(p); placing = how; selected = null; if (p.tree) { decor = p.name; tool = 'Tree'; into = null } else tool = 'Plant'; page = 'Garden'; shell() }
+const bestOf = p => Core.plan({ k: 6, plant: true, name: p.name, reference: { id: p.id, name: p.name } }, garden(), year)
 function plantTool(p) {
-  p.append(el('h3', { textContent: 'Add plants' }))
-  if (!crop) { control(p.appendChild(el('div', { className: 'line' })), 'Choose a plant', () => browse(), false, 'save'); return }
-  const b = control(p.appendChild(el('div', { className: 'line' })), crop.name + ' · change', () => browse()); b.insertAdjacentHTML('afterbegin', '<span class="mini">' + Looks.thumb(crop, 30) + '</span>')
-  const g = el('div', { className: 'seg' }); p.append(g); for (const v of ['Row', 'One']) control(g, v === 'Row' ? 'In a row' : 'One at a time', () => { placing = v; shell() }, placing === v)
-  if (placing === 'Row') { const [a, z] = [Plants.gapMin(crop) || 6, Plants.gapMax(crop) || 12], out = el('output', { textContent: spacing + ' in' }), i = el('input', { type: 'range', min: 1, max: Math.max(24, Math.round(z * 1.6)), value: spacing, ariaLabel: 'Spacing', oninput: () => { spacing = +i.value; out.textContent = spacing + ' in' } }); i.style.setProperty('--a', (a - 1) / (i.max - 1) * 100 + '%'); i.style.setProperty('--b', (z - 1) / (i.max - 1) * 100 + '%'); p.append(el('div', { className: 'slide' }, el('span', { textContent: 'Spacing' }), out, i)) }
-  const r = Core.plan({ k: 6, plant: true, name: crop.name, reference: { id: crop.id, name: crop.name } }, garden(), year)
-  if (r.out) p.append(el('p', { className: 'soft', textContent: 'Best planted ' + pretty(r.out) + (r.harvest ? ', ready about ' + pretty(r.harvest[0]) : '') + '.' }))
+  const bed = by(into), list = el('div', { className: 'picker' }); if (!bed) into = null
+  const s = el('input', { type: 'search', value: find, placeholder: 'Search ' + Plants.list().length + ' plants', ariaLabel: 'Search plants', maxLength: 80 }); s.dataset.k = 'find'
+  p.append(el('div', { className: 'finder' }, el('div', { className: 'who' }, el('h3', { textContent: bed ? 'Add to ' + bed.name : 'Plants' }), el('button', { type: 'button', textContent: '×', ariaLabel: 'Done', onclick: () => { selected = into; setMove() } })), s))
+  if (crop && !bed) held(p)
+  p.append(list)
+  const fill = () => {
+    list.replaceChildren(); const have = growing(), mine = Plants.list().filter(a => picked(a.id) || have.has(a.id)).sort((a, b) => have.has(a.id) - have.has(b.id) || a.name.localeCompare(b.name))
+    const head = t => list.append(el('div', { className: 'group', textContent: t })), add = a => list.append(pickRow(a, have.get(a.id)))
+    if (find.trim()) { const hits = searchPlants(find); hits.forEach(add); if (!hits.length) list.append(el('p', { className: 'soft', textContent: 'No guide for that yet.' })); if (hits.length < 4) { const l = el('div', { className: 'line' }); list.append(l); control(l, '＋ Add “' + find.trim().slice(0, 30) + '” myself', () => ownPlant(null, find.trim())) } return }
+    head('For ' + garden().settings.name); if (mine.length) mine.forEach(add); else list.append(el('p', { className: 'soft', textContent: 'Tap ☆ on a plant to keep it here.' }))
+    const rest = Plants.list().filter(a => !mine.includes(a)), now = garden().settings.lastFrost
+    Plants.categories.forEach((c, i) => { const some = rest.filter(a => a.cat === i).sort((a, b) => a.name.localeCompare(b.name)); if (some.length) { head(c); some.forEach(add) } })
+  }
+  s.oninput = () => { find = s.value; fill(); $('#ins').scrollTop = 0 }
+  s.onkeydown = e => { if (e.key === 'Enter') { const a = searchPlants(find)[0]; if (find.trim() && a) { e.preventDefault(); choose(a) } } }
+  fill()
+}
+function setMove() { tool = 'Move'; into = null; shell() }
+/* What's in hand: how it will be placed. */
+function held(p) {
+  const box = el('div', { className: 'held' }); p.append(box); const h = el('div', { className: 'who' }); h.innerHTML = Looks.thumb(crop, 36) + '<b>' + esc(crop.name) + '</b>'; box.append(h)
+  const g = el('div', { className: 'seg' }); box.append(g); for (const v of ['Row', 'One']) control(g, v === 'Row' ? 'In a row' : 'One at a time', () => { placing = v; shell() }, placing === v)
+  if (placing === 'Row') { const [a, z] = [Plants.gapMin(crop) || 6, Plants.gapMax(crop) || 12], out = el('output', { textContent: spacing + ' in' }), i = el('input', { type: 'range', min: 1, max: Math.max(24, Math.round(z * 1.6)), value: spacing, ariaLabel: 'Spacing', oninput: () => { spacing = +i.value; out.textContent = spacing + ' in' } }); i.style.setProperty('--a', (a - 1) / (i.max - 1) * 100 + '%'); i.style.setProperty('--b', (z - 1) / (i.max - 1) * 100 + '%'); box.append(el('div', { className: 'slide' }, el('span', { textContent: 'Spacing' }), out, i)) }
+}
+function choose(a) { const b = by(into); if (b && !a.tree) addTo(b, a); else hold(a) }
+function pickRow(a, n) {
+  const r = bestOf(a), b = el('button', { type: 'button', className: 'crop' + (crop === a && !into ? ' on' : '') }), row = el('div', { className: 'pick' }, b), star = el('button', { type: 'button', className: 'star', textContent: picked(a.id) ? '★' : '☆', ariaLabel: (picked(a.id) ? 'Take ' : 'Put ') + a.name + (picked(a.id) ? ' off' : ' on') + ' the list for ' + garden().settings.name, onclick: () => togglePick(a) })
+  b.dataset.k = 'p-' + a.id; b.innerHTML = Looks.thumb(a, 30) + '<span>' + esc(a.name) + '<small>' + (n ? n + ' planned · ' : '') + (r.out ? (r.from === 'sow' ? 'sow ' : 'plant ') + pretty(r.out) + (r.harvest ? ' → ' + pretty(r.harvest[0]) : '') : Plants.inches(a.gap) + ' apart') + '</small></span>'; row.append(star)
+  carry(b, a); return row
+}
+/* Tap a plant to choose it, or drag it out onto the map. */
+function carry(b, a) {
+  /* Follows the pointer on the whole window, so a quick flick out of the list isn't lost. */
+  b.onpointerdown = e => {
+    if (e.button !== 0) return
+    const stop = new AbortController(), on = { signal: stop.signal }, x0 = e.clientX, y0 = e.clientY, id = e.pointerId; let ghost
+    addEventListener('pointermove', e => {
+      if (e.pointerId !== id) return
+      if (!ghost) { if (Math.hypot(e.clientX - x0, e.clientY - y0) < 8) return; ghost = el('div', { className: 'ghost', innerHTML: Looks.thumb(a, 56) }); document.body.append(ghost) }
+      ghost.style.transform = 'translate(' + (e.clientX - 28) + 'px,' + (e.clientY - 28) + 'px)'; const at = spot(e); ghost.classList.toggle('ok', !!at); target_(at && !a.tree && under(...at))
+    }, on)
+    const end = e => {
+      if (e.pointerId !== id) return
+      stop.abort(); if (!ghost) return
+      ghost.remove(); target_(null); b.dragged = true; setTimeout(() => { b.dragged = false }); const at = e.type === 'pointerup' && spot(e); if (at) drop(a, ...at)
+    }
+    addEventListener('pointerup', end, on); addEventListener('pointercancel', end, on)
+  }
+  b.onclick = () => { if (!b.dragged) choose(a) }
+  b.ondragstart = e => e.preventDefault()
+}
+function spot(e) { const v = $('#viewport').getBoundingClientRect(); if (e.clientX < v.left || e.clientX > v.right || e.clientY < v.top || e.clientY > v.bottom) return; const [x, y] = point(e); if (x >= 0 && y >= 0 && x <= W() && y <= H()) return [x, y] }
+let aimed
+function target_(b) { if (aimed === b?.id) return; aimed = b?.id; drawMap() }
+function drop(a, x, y) {
+  const b = !a.tree && under(x, y); if (b) return addTo(b, a, y)
+  if (a.tree) { snapshot(); const z = Math.min(150, W() / 2, H() / 2 * 1.3), o = make(3, x, y, z, Math.min(150, H() / 2), a.name); bound(o); items().push(o); save(); return toast(a.name + ' placed', true) }
+  snapshot(); ink = Looks.color(a); const z = wide(a), o = addPlant(null, x, y, z, z, 1, a); save(); toast(o.name + ' placed on its own', true)
+}
+/* Free rows in a bed, squeezing the drawing if it has to. The one nearest `near` comes first. */
+function openRows(b, p, count = 1, near) {
+  const there = inside(b).filter(o => !o.over); let th, ys = []
+  for (const t of [thick(p), 26, 14]) {
+    const slots = Math.max(count, Math.floor(b.h / t)); if (th && t > th) continue
+    th = Math.min(t, b.h / slots); ys = []
+    for (let i = 0; i < slots; i++) { const y = b.y - b.h / 2 + (i + .5) * b.h / slots; if (!there.some(o => Math.abs(o.y - y) < (o.h + th) / 2 - 1)) ys.push(y) }
+    if (ys.length >= count) break
+  }
+  if (near !== undefined) ys.sort((a, b) => Math.abs(a - near) - Math.abs(b - near))
+  return ys.length < count ? null : { th, ys: ys.slice(0, count) }
+}
+function addTo(b, p, near) {
+  const free = openRows(b, p, 1, near); if (!free) return toast('There’s no open row in ' + b.name + '. Move or remove a planting first.')
+  const gap = Plants.gapMax(p) || 12, n = Core.fits(b.w, gap); ink = Looks.color(p)
+  const a = change(() => addPlant(b, b.x, free.ys[0], b.w, free.th, n, p, { space: gap })), c = crowded(a) || crowded(b)
+  toast('Added ' + n + ' ' + p.name.toLowerCase() + ' to ' + b.name + (c ? '. ' + c.text : ''), true)
 }
 /* One planting: change any part and the rest follows. */
 function planter(p, o) {
@@ -420,7 +499,7 @@ function thing(p, o) {
   if (isBed(o)) {
     const m = el('div', { className: 'meter' }, el('i')), t = el('p', { className: 'note' }), list = Core.kids(items(), o); p.append(m, t)
     show(() => { const area = o.w * o.h / 400, need = Core.peak(o, items(), garden(), year), c = crowded(o); m.firstChild.style.width = Math.min(100, need / area * 100) + '%'; m.classList.toggle('over', !!c); t.className = 'note ' + (c ? 'warn' : ''); t.textContent = need ? 'At its fullest, plants need ' + +need.toFixed(1) + ' of ' + +area.toFixed(1) + ' sq ft.' : +area.toFixed(1) + ' sq ft, nothing planned yet.' })
-    control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => crop ? setTool('Plant') : browse(), false, 'save')
+    control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => setTool('Plant'), false, 'save')
     rows(p, list.sort((a, b) => (plan(a).out || '9') < (plan(b).out || '9') ? -1 : 1))
     const dry = list.map(a => [plan(a).water, a.name]).sort((a, b) => a[0] - b[0])[0]; if (dry) p.append(el('p', { className: 'soft', textContent: 'Water every ' + (dry[0] > 1 ? dry[0] + ' days' : 'day') + ', set by the ' + dry[1].toLowerCase() + '.' }))
   } else if (guide(o)?.tree) { const c = crowdTree(o); if (c) p.append(el('p', { className: 'soft', textContent: c })) }
@@ -437,7 +516,9 @@ function overview(p) {
   const size = el('div', { className: 'when' }, el('span', { textContent: 'Size in feet' })); p.append(size)
   for (const [k, n] of [['w', 'Garden width'], ['h', 'Garden depth']]) { const e = el('input', { type: 'number', min: 4, max: 200, step: 1, value: s[k], ariaLabel: n }); e.dataset.k = 'g' + k; e.onchange = () => { if (!e.checkValidity() || !e.value) { e.value = s[k]; return } change(() => { s[k] = +e.value; for (const o of items()) if (o.pts) o.pts = o.pts.map(([x, y]) => [clamp(x, 0, W()), clamp(y, 0, H())]); else if (isPlant(o) && o.parent) continue; else reshape(o, o.x, o.y, o.w, o.h) }) }; size.append(e) }
   p.append(el('div', { className: 'soft', textContent: 'Soil' })); choice(p, 'Soil', [['sandy', 'Sandy'], ['loam', 'Loam'], ['clay', 'Clay']], s.soil, v => { s.soil = v })
-  const l = el('div', { className: 'line' }); p.append(l); control(l, '＋ Draw a bed', () => setTool('Bed'), tool === 'Bed'); control(l, '＋ Add plants', () => crop ? setTool('Plant') : browse())
+  const l = el('div', { className: 'line' }); p.append(l); control(l, '＋ Draw a bed', () => setTool('Bed'), tool === 'Bed'); control(l, '＋ Add plants', () => setTool('Plant'))
+  const have = growing(), todoPicks = Plants.list().filter(a => picked(a.id) && !have.has(a.id))
+  if (todoPicks.length) { p.append(el('h3', { textContent: 'Still to place' })); const d = el('div', { className: 'chips' }); p.append(d); for (const a of todoPicks) { const c = el('button', { type: 'button', innerHTML: Looks.thumb(a, 24) + '<span>' + esc(a.name) + '</span>' }); d.append(c); c.dataset.k = 'c-' + a.id; carry(c, a) } }
   const beds = items().filter(isBed), loose = items().filter(o => isPlant(o) && !by(o.parent))
   for (const b of beds) {
     const c = crowded(b); const h = el('button', { type: 'button', className: 'bedname', textContent: b.name, onclick: () => { selected = b.id; tool = 'Move'; shell() } }); h.append(el('small', { className: c ? 'warn' : '', textContent: c ? 'too full' : feet(b.w) + ' × ' + feet(b.h) + ' ft' })); p.append(h)
@@ -472,7 +553,7 @@ map.onpointerdown = e => {
     bound(a); items().push(a); finish(a); if (t === 'Label') $('#ins input[type=text]')?.select(); return
   }
   if (t === 'Plant') {
-    if (!crop) return browse()
+    const b = under(x, y); if (into || !crop) { into = b?.id || null; shell(); return }
     if (placing === 'One') { snapshot(); const s = wide(crop), a = addPlant(under(x, y), x, y, s, s, 1, crop); finish(a, true); report(a); return }
   }
   map.setPointerCapture(e.pointerId)
@@ -566,7 +647,7 @@ function schedulePage() {
   const line = el('div', { className: 'line', style: 'margin-top:12px' }); p.append(line); for (const v of ['Timeline', 'Month', 'To do']) control(line, v, () => { sched = v; render() }, sched === v)
   const s = garden().settings
   if (!s.lastFrost || !s.firstFrost) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'When does frost end and begin at ' + s.name + '?' }), el('span', { textContent: 'These two dates place everything else on the schedule.' })); frostFields(c); p.append(c) }
-  if (!items().some(isPlant)) { p.append(el('p', { textContent: 'Nothing planned in ' + s.name + ' for ' + year + ' yet.' })); control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => browse(), false, 'save') }
+  if (!items().some(isPlant)) { p.append(el('p', { textContent: 'Nothing planned in ' + s.name + ' for ' + year + ' yet.' })); control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => setTool('Plant'), false, 'save') }
   else ({ Timeline: timeline, Month: monthView, 'To do': todo })[sched](p)
 }
 function timeline(p) {
@@ -699,16 +780,9 @@ function execute(s) {
   } else if (m = s.match(/^(?:plant|add|sow) (?:(\d+|an?) )?(rows? of )?(.+?)(?: (?:in|into|to) (?:the )?(.+))?$/i)) {
     const b = target(m[4], isBed), p = Plants.match(m[3]) || { name: m[3] }, given = +m[1] || 0, row = !!m[2], rows = row ? given || 1 : 1, gap = Plants.gapMax(p) || 12
     if (given > 600 || rows > 40) throw Error('Choose up to 600 plants or 40 rows.')
-    const there = inside(b).filter(o => !o.over); let th, ys
-    for (const t of [thick(p), 26, 14]) {
-      const slots = Math.max(rows, Math.floor(b.h / t)); if (th && t > th) continue
-      th = Math.min(t, b.h / slots); ys = []
-      for (let i = 0; i < slots; i++) { const y = b.y - b.h / 2 + (i + .5) * b.h / slots; if (!there.some(o => Math.abs(o.y - y) < (o.h + th) / 2 - 1)) ys.push(y) }
-      if (ys.length >= rows) break
-    }
-    if (ys.length < rows) throw Error('There’s no open row in ' + b.name + '. Move a planting or draw the row yourself.')
+    const free = openRows(b, p, rows); if (!free) throw Error('There’s no open row in ' + b.name + '. Move a planting or draw the row yourself.')
     const n = row || !given ? Core.fits(b.w, gap) : given; ink = Looks.color(p)
-    change(() => { for (const y of ys.slice(0, rows)) a = addPlant(b, b.x, y, b.w, th, n, { ...p, name: m[3][0].toUpperCase() + m[3].slice(1) }, { space: row || !given ? gap : b.w * 12 / FT / n }) })
+    change(() => { for (const y of free.ys) a = addPlant(b, b.x, y, b.w, free.th, n, { ...p, name: m[3][0].toUpperCase() + m[3].slice(1) }, { space: row || !given ? gap : b.w * 12 / FT / n }) })
     locate(a); const c = crowded(a) || crowded(b); return c ? c.text : (rows > 1 ? rows + ' rows of ' : '') + n + ' ' + a.name.toLowerCase() + ' in ' + b.name
   } else throw Error('That didn’t match a command. Try one of the examples.')
   locate(a); return a.name + ' is ready'
@@ -733,18 +807,29 @@ document.addEventListener('keydown', e => {
 
 /* ---------- plants page ---------- */
 const search = $('#findPlant'), cards = $('#cards'), info = $('#plantDetails')
-let category = -1, inspected, request, lastQuery = 0
+let category = -1, shown, inspected, request, lastQuery = 0
 function browse(o, p) { inspected = o && !isBed(o) ? o : null; category = -1; const ref = p || guide(o); search.value = ref ? ref.name : o && !isBed(o) ? o.name : ''; go('Plants'); showCards(ref) }
 function showCards(first) {
   request?.abort(); cards.replaceChildren(); info.replaceChildren(); const bar = $('#categories'), q = Plants.lower(search.value); bar.replaceChildren()
+  ;control(bar, 'On the list · ' + garden().picks.filter(a => Plants.list().some(p => p.id === a.id)).length, () => { category = -2; search.value = ''; showCards() }, category === -2)
   ;['All', ...Plants.categories].forEach((c, i) => { if (i === 5 && !doc.custom.length) return; control(bar, c, () => { category = i - 1; search.value = ''; showCards() }, i === category + 1) })
-  const list = Plants.list().filter(p => (category < 0 || p.cat === category) && (!q || Plants.lower(p.name + ' ' + (p.aliases || '')).includes(q) || Plants.match(q) === p)).sort((a, b) => a.name.localeCompare(b.name))
+  const list = category === -2 ? Plants.list().filter(p => picked(p.id)).sort((a, b) => a.name.localeCompare(b.name)) : searchPlants(search.value, category)
   for (const p of list) card(p, p.name, Plants.inches(p.gap) + ' apart')
-  $('#guideNote').textContent = list.length ? list.length + (list.length > 1 ? ' plants' : ' plant') : 'No guide for that yet. Search iNaturalist, or add your own plant with its packet spacing.'
+  $('#guideNote').textContent = list.length ? list.length + (list.length > 1 ? ' plants' : ' plant') + '. Tap ☆ to add one to ' + garden().settings.name + '.' : category === -2 ? 'Nothing on the list yet. Choose All and tap ☆ on the plants you want in ' + garden().settings.name + '.' : 'No guide for that yet. Search iNaturalist, or add your own plant with its packet spacing.'
   if (first || list.length) showPlant(first || list[0])
 }
-function card(p, name, sub) { const b = el('button', { type: 'button', onclick: () => { showPlant(p); if (innerWidth <= 760) info.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) } }); b.innerHTML = Looks.thumb(p) + '<span>' + esc(name) + '<small>' + esc(sub) + '</small></span>'; b.plant = p; cards.append(b) }
+function card(p, name, sub) {
+  const b = el('button', { type: 'button', className: 'look', onclick: () => { showPlant(p); if (innerWidth <= 760) info.scrollIntoView({ behavior: 'smooth', block: 'nearest' }) } }), c = el('div', { className: 'plant' }, b); b.innerHTML = Looks.thumb(p, 44) + '<span>' + esc(name) + '<small>' + esc(sub) + '</small></span>'; c.plant = p; cards.append(c)
+  if (Plants.list().includes(p)) { const t = el('button', { type: 'button', className: 'add', onclick: () => { togglePick(p); marks() } }); c.append(t) }
+  marks(c)
+}
+/* Keeps the star buttons honest without redrawing the page. */
+function marks(one) {
+  for (const c of one ? [one] : cards.children) { const t = $('.add', c); if (!t) continue; const on = picked(c.plant.id); t.textContent = on ? '★' : '☆'; t.classList.toggle('on', on); t.ariaPressed = on; t.ariaLabel = c.plant.name + ' on the list for ' + garden().settings.name }
+  if (!one) { const b = $('#categories button'); if (b) b.textContent = 'On the list · ' + garden().picks.filter(a => Plants.list().some(p => p.id === a.id)).length; if (shown) showPlant(shown) }
+}
 function showPlant(p) {
+  shown = p
   for (const b of cards.children) b.classList.toggle('sel', b.plant === p)
   info.replaceChildren(); info.scrollTop = 0
   const top = el('div', { className: 'top' }); top.innerHTML = Looks.thumb(p, 74) + '<h2>' + esc(p.name) + '</h2>'; info.append(top)
@@ -754,8 +839,8 @@ function showPlant(p) {
   add('Spacing', p.gap && Plants.inches(p.gap)); add('Between rows', p.rows && Plants.inches(p.rows)); add('Ready in', p.days && p.days + ' days'); add('Planting depth', p.depth && p.depth + ' in'); add('Height', p.height && p.height + ' in'); add('Season', p.season); add('Light', p.cat === 1 || p.cat === 2 || p.part ? ['Full sun', 'Sun to part shade', 'Part shade'][p.part || 0] : ''); add('Sprouts in', p.gap && 'about ' + (p.germ || 10) + ' days'); add('Water', p.gap && 'about every ' + Math.max(1, Math.round((p.water || 6) * Core.SOIL[s.soil])) + ' days in ' + s.soil + ' soil'); add('Family', p.family && p.family + (p.perennial ? '' : ', move beds each year')); add('Comes back', p.perennial && 'Yes, every year'); add('Botanical name', p.scientific)
   const facts = el('div'); facts.innerHTML = rows.map(([k, v]) => '<div class="fact"><small>' + k + '</small><span>' + esc(v) + '</span></div>').join(''); info.append(facts)
   const act = el('div', { className: 'line', style: 'margin-top:12px' }); info.append(act)
-  const use = how => { crop = p; spacing = Plants.gapMax(p) || 12; ink = Looks.color(p); placing = how; selected = null; setTool('Plant'); scrollTo(0, 0) }
-  if (p.tree) control(act, 'Place this tree', () => { decor = p.name; selected = null; setTool('Tree') }, false, 'save'); else { control(act, 'Plant a row', () => use('Row'), false, 'save'); control(act, 'Plant one at a time', () => use('One'), false, 'save') }
+  if (Plants.list().includes(p)) { const on = picked(p.id); control(act, on ? '★ On the list for ' + garden().settings.name : '☆ Add to ' + garden().settings.name, () => { togglePick(p); marks() }, false, on ? '' : 'save') }
+  control(act, p.tree ? 'Place this tree' : 'Plant it now', () => { into = null; hold(p, 'Row'); scrollTo(0, 0) })
   if (inspected && items().includes(inspected) && guide(inspected) !== p) { const a = inspected; control(act, 'Use this guide for ' + a.name, () => { change(() => { a.reference = { id: p.id, name: p.name, scientific: p.scientific, taxon: p.taxon, photo: p.photo, credit: p.credit, gap: p.gap, days: p.days }; for (const k in a.reference) if (a.reference[k] === undefined) delete a.reference[k] }); locate(a) }) }
   if (p.custom) { control(act, 'Edit', () => ownPlant(doc.custom.find(c => c.id === p.id))); control(act, 'Delete', () => { change(() => { doc.custom = doc.custom.filter(c => c.id !== p.id) }); showCards(); toast(p.name + ' deleted', true) }) }
   if (!p.gap) info.append(el('small', { textContent: 'There’s no spacing guide for this one. Check its packet and set the spacing before you plant a row.' }))
@@ -766,11 +851,12 @@ function showPlant(p) {
   if (!p.custom && !p.src && p.gap) info.append(el('small', { textContent: 'General garden guidance. Check the packet or plant tag for your variety.' }))
   if (p.taxon) link('iNaturalist', 'https://www.inaturalist.org/taxa/' + Number(p.taxon)); else if (!p.custom) control(act, 'Photos', () => { search.value = p.name; online() })
 }
-function ownPlant(c) {
+function ownPlant(c, name = search.value) {
   const g = c ? Plants.range(c.gap) : [12], likes = Plants.all.filter(p => p.look).sort((a, b) => a.name.localeCompare(b.name))
-  modal(c ? 'Edit ' + c.name : 'My own plant', field('Name', 'name', c?.name ?? search.value, 'text', 'required maxlength="45"') + '<div class="pair">' + number('Inches apart', 'gap', g.at(-1), 400) + field('Days to harvest', 'days', c?.days ? Plants.range(c.days)[0] : '', 'number', 'min="1" max="400"') + '</div><label>Looks and grows most like<select name="like">' + likes.map(p => '<option value="' + p.id + '"' + (p.id === c?.like ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></label><small>Its planting time, plant family and drawing come from that plant.</small><p></p>', d => {
+  modal(c ? 'Edit ' + c.name : 'My own plant', field('Name', 'name', c?.name ?? name, 'text', 'required maxlength="45"') + '<div class="pair">' + number('Inches apart', 'gap', g.at(-1), 400) + field('Days to harvest', 'days', c?.days ? Plants.range(c.days)[0] : '', 'number', 'min="1" max="400"') + '</div><label>Looks and grows most like<select name="like">' + likes.map(p => '<option value="' + p.id + '"' + (p.id === c?.like ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('') + '</select></label><small>Its planting time, plant family and drawing come from that plant.</small><p></p>', d => {
     const l = likes.find(p => p.id === d.like), made = Core.cleanCustom({ id: c?.id || 'my-' + uid(), t: c?.t || 0, name: d.name, gap: String(+d.gap), days: d.days || undefined, like: l.id, family: l.family, perennial: l.perennial, out: l.out, how: l.how, start: l.start, fall: l.fall, long: l.long, germ: l.germ, water: l.water })
-    doc.custom = doc.custom.filter(a => a.id !== made.id).concat(made); Plants.setCustom(doc.custom); drawn.clear(); search.value = made.name; category = -1; setTimeout(() => showCards(doc.custom.find(a => a.id === made.id)))
+    doc.custom = doc.custom.filter(a => a.id !== made.id).concat(made); Plants.setCustom(doc.custom); drawn.clear(); if (!c) garden().picks.push({ id: made.id, t: 0 })
+    if (page === 'Plants') { search.value = made.name; category = -1; setTimeout(() => showCards(doc.custom.find(a => a.id === made.id))) } else find = ''
   })
 }
 async function online() {
