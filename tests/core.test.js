@@ -10,8 +10,15 @@ const S = d => (d.gardens?.g || d).seasons[2027], ids = d => S(d).items.map(o =>
 
 test('carrots fit at guide spacing', () => eq.equal(C.fits(240, P.gapMax(P.match('carrots'))), 48))
 test('halving a row halves the count, with or without a stored spacing', () => {
-  for (const more of [{ space: 12 }, {}]) { const o = plant('a', 'Carrot', 12, more); o.w = 120; C.refit(o, 240); eq.equal(o.n, 6) }
+  for (const more of [{ space: 12 }, {}]) { const o = plant('a', 'Carrot', 12, more), was = { ...o }; o.w = 120; C.refit(o, was); eq.equal(o.n, 6) }
 })
+test('a deeper box adds rows, a shallower one takes them away', () => {
+  const o = plant('a', 'Carrot', 48, { space: 3, h: 15 }); let was = { ...o }; o.h = 45; C.refit(o, was); eq.deepEqual([o.rows, o.n, o.apart], [3, 144, 9])
+  was = { ...o }; o.w = 120; C.refit(o, was); eq.deepEqual([o.rows, o.n], [3, 72]); was = { ...o }; o.h = 15; C.refit(o, was); eq.deepEqual([o.rows, o.n], [undefined, 24])
+  const deep = plant('d', 'Carrot', 4, { space: 3, dir: 'x', w: 20, h: 60, rows: 2 }); eq.ok(C.across(deep)); eq.equal(C.clean(doc([deep])).doc.gardens.g.seasons[2027].items[0].rows, 2)
+  const one = plant('t', 'Tomato', 1, { w: 40, h: 40 }); was = { ...one }; one.w = 120; one.h = 100; one.dir = 'x'; C.refit(one, was); eq.deepEqual([one.n, one.rows], [4, 2])
+})
+test('rows packed too tightly are flagged', () => { const o = plant('t', 'Tomato', 8, { rows: 2, h: 40 }); eq.match(C.crowding(o, [o]).text, /Rows too close/) })
 test('40 watermelons in a 12 x 4 bed is flagged', () => {
   const b = bed('b'), w = plant('w', 'Watermelon', 40, { parent: 'b' })
   eq.match(C.crowding(w, [b, w]).text, /Too close/); eq.match(C.crowding(b, [b, w]).text, /Too full/)
