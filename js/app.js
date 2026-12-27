@@ -158,12 +158,12 @@ function render() {
   if (page === 'Garden') { inspect(); drawMap(); season_() } else if (page !== 'Plants') ({ Schedule: schedulePage, Journal: journalPage })[page]()
 }
 $('#season').onchange = e => { if (e.target.value === 'new') { e.target.value = year; startSeason() } else { year = e.target.value; month = null; selected = null; remember(); render() } }
-function visit(id) { gid = id; settle(id); selected = null; view = null; month = null; cam = null; remember(); if (page === 'Plants') shell(); else render() }
+function visit(id) { gid = id; settle(id); selected = null; view = null; month = null; cam = null; remember(); setTimeout(forecast); if (page === 'Plants') shell(); else render() }
 $('#which').onchange = e => { if (e.target.value === 'new') { e.target.value = gid; addGarden() } else visit(e.target.value) }
 function addGarden() {
   const s = garden().settings
-  modal('New garden', field('Name', 'name', '', 'text', 'required maxlength="45" placeholder="Front yard, patio, Mom’s…"') + '<div class="pair">' + number('Rough width in feet', 'w', 20, 200, 4) + number('Rough depth in feet', 'h', 12, 200, 4) + '</div><small>Only sets the first view. You can plan beyond it.</small>' + (s.lastFrost || s.firstFrost ? '<label class="check"><input type="checkbox" name="near" checked> Same frost dates as ' + esc(s.name) + '</label>' : ''), d => {
-    const id = uid(), g = Core.newGarden(d.name.trim() || 'New garden', { w: +d.w, h: +d.h }); if (d.near) for (const k of ['lastFrost', 'firstFrost']) if (s[k]) g.settings[k] = s[k]
+  modal('New garden', field('Name', 'name', '', 'text', 'required maxlength="45" placeholder="Front yard, patio, Mom’s…"') + '<div class="pair">' + number('Rough width in feet', 'w', 20, 200, 4) + number('Rough depth in feet', 'h', 12, 200, 4) + '</div><small>Only sets the first view. You can plan beyond it.</small>' + (s.lastFrost || s.firstFrost ? '<label class="check"><input type="checkbox" name="near" checked> Same place and frost dates as ' + esc(s.name) + '</label>' : ''), d => {
+    const id = uid(), g = Core.newGarden(d.name.trim() || 'New garden', { w: +d.w, h: +d.h }); if (d.near) for (const k of ['lastFrost', 'firstFrost', 'place', 'climate', 'care']) if (s[k] !== undefined) g.settings[k] = structuredClone(s[k])
     g.seasons[planYear()] = Core.newSeason(); doc.gardens[id] = g; page = 'Garden'; tool = 'Bed'; gid = id; year = String(planYear()); selected = null; view = null; cam = null; remember(); setTimeout(shell)
   }, 'Create')
 }
@@ -378,13 +378,54 @@ function bars(o) {
 }
 const strip = o => { const e = el('div', { className: 'strip', ariaHidden: 'true' }); show(() => { e.innerHTML = frostMarks() + bars(o) }); return e }
 const frostMarks = () => { const s = garden().settings; return [['lastFrost', 'Last frost'], ['firstFrost', 'First frost']].map(([k, t]) => s[k] ? '<b style="left:' + pct(Core.inYear(s[k], +year)) + '%" title="' + t + '"></b>' : '').join('') }
+/* ---------- place and weather ---------- */
+const whenFree = fn => { if (busy() || pinch) setTimeout(() => whenFree(fn), 400); else fn() }
+let finding = null
+function useCare(s) { if (s.climate && s.care !== undefined) { s.lastFrost = s.climate.last[s.care]; s.firstFrost = s.climate.first[s.care] } }
+/* Looks up a ZIP code, then fills in the frost dates that everything else is counted from. */
+async function findPlace(text) {
+  const zip = Weather.zipOf(text), id = gid; if (!zip) return toast('Enter a five-digit ZIP code, or an address that ends with one.')
+  if (finding) return
+  finding = zip; render()
+  try {
+    const place = await Weather.locate(zip); if (!place) throw Error('none')
+    const climate = await Weather.climate(place)
+    finding = null
+    whenFree(() => { const g = doc.gardens[id]; if (!g) return; change(() => { const s = g.settings; s.place = place; s.climate = climate; s.care ??= 1; useCare(s) }); toast('Frost dates set for ' + place.name + ': ' + pretty(Core.inYear(g.settings.lastFrost, +year)) + ' and ' + pretty(Core.inYear(g.settings.firstFrost, +year)), true); forecast() })
+  } catch (e) { finding = null; whenFree(render); toast(e.message === 'none' ? 'Couldn’t find ZIP code ' + zip + '. Try a neighboring one.' : 'Couldn’t reach the weather records. Check the connection and try again.') }
+}
+function outlook() { for (const [, g] of order()) { const d = Weather.days(g.settings.place); if (d) Core.setOutlook(g.settings.place, d, today(), Weather.FROST) } }
+async function forecast() {
+  const s = garden().settings; if (!s.place || document.hidden) return
+  try { if (await Weather.refresh(s.place)) { outlook(); whenFree(render) } } catch {}
+  if (s.climate && s.climate.thru < new Date().getFullYear() - 1 && !finding && s.care !== undefined) findPlace(s.place.zip)
+}
+function placeField(p) {
+  const s = garden().settings, i = el('input', { type: 'text', value: s.place ? s.place.zip : '', placeholder: 'ZIP code or address', ariaLabel: 'ZIP code or address', maxLength: 120, autocomplete: 'postal-code', disabled: !!finding }); i.dataset.k = 'zip'
+  const send = () => { const v = i.value.trim(); if (!v || v === s.place?.zip) return; i.blur(); findPlace(v) }
+  i.onchange = send; i.onkeydown = e => { if (e.key === 'Enter') send() }
+  p.append(el('div', { className: 'when place' }, el('span', { textContent: finding ? 'Looking up ' + finding + '…' : s.place ? s.place.name : 'Where is it?' }), i))
+}
+function skies(p) {
+  const s = garden().settings, list = Weather.days(s.place)?.filter(d => d.date >= today()).slice(0, 7); if (!list?.length) return
+  const w = el('div', { className: 'skies' }); p.append(w)
+  for (const d of list) w.append(el('div', { className: d.low <= Weather.FROST ? 'cold' : '', title: Weather.wordOf(d.code) + ', ' + Math.round(d.high) + '° and ' + Math.round(d.low) + '°' + (d.chance ? ', ' + d.chance + '% chance of rain' : ''), innerHTML: '<b>' + (d.date === today() ? 'Today' : Core.day(d.date).toLocaleDateString('en-US', { weekday: 'short' })) + '</b>' + Weather.icon(d.code) + '<span>' + Math.round(d.high) + '°</span><small>' + Math.round(d.low) + '°</small>' }))
+}
+/* A cold night on the way, and what to cover. */
+function chillNote(p) {
+  const c = Core.week(garden(), year, today()).chill; if (!c) return
+  p.append(el('p', { className: 'note warn', textContent: Math.round(c.night.low) + '° is forecast for ' + pretty(c.night.date) + '. Cover or bring in ' + c.plants.slice(0, 5).join(', ').toLowerCase() + (c.plants.length > 5 ? ' and more' : '') + '.' }))
+}
 function frostFields(p) {
-  const s = garden().settings
+  const s = garden().settings, c = s.climate; placeField(p)
+  if (c) choice(p, 'How careful to be about frost', [[0, 'Average'], [1, 'Careful'], [2, 'Very safe']], s.care, v => { s.care = v; useCare(s) })
+  if (!s.place && !s.lastFrost) p.append(el('p', { className: 'soft', textContent: 'Or type the dates yourself:' }))
   for (const [k, t] of [['lastFrost', 'Last spring frost'], ['firstFrost', 'First fall frost']]) {
     const i = el('input', { type: 'date', value: s[k] ? Core.inYear(s[k], +year) : '', ariaLabel: t }); i.dataset.k = k
-    i.onchange = () => { if (i.value && !Core.isDate(i.value)) return; change(() => { if (i.value) s[k] = i.value.slice(5); else delete s[k] }) }
+    i.onchange = () => { if (i.value && !Core.isDate(i.value)) return; change(() => { delete s.care; if (i.value) s[k] = i.value.slice(5); else delete s[k] }) }
     p.append(el('div', { className: 'when' }, el('span', { textContent: t }), i))
   }
+  if (c) p.append(el('small', { className: 'source', innerHTML: (s.care === undefined ? 'Your own dates.' : 'A freeze comes later in spring in ' + ['about half of years', '3 years out of 10', '1 year out of 10'][s.care] + '.') + ' From ' + c.years + ' years at ' + esc(c.from) + ' (<a href="https://www.rcc-acis.org" target="_blank" rel="noopener noreferrer">NOAA records</a>). Forecast by <a href="https://open-meteo.com" target="_blank" rel="noopener noreferrer">Open-Meteo</a>.' }))
 }
 function inspect() {
   const p = $('#ins'), o = sel(), t = active(), was = p.contains(document.activeElement) && document.activeElement, focus = was && was.dataset.k, caret = focus === 'find' && was.selectionStart, scroll = tool === 'Plant' && p.dataset.tool === 'Plant' ? p.scrollTop : 0
@@ -537,11 +578,11 @@ function planter(p, o) {
   if (Looks.flowery(look) || !look) { const c = el('input', { type: 'color', value: o.color, ariaLabel: 'Color', oninput: () => live(() => { o.color = c.value }), onchange: commit }); row.append(c) }
 
   p.append(el('h3', { textContent: 'Timing' }))
-  if (!r0.out) { p.append(el('p', { className: 'soft', textContent: r0.p.out || r0.p.fall ? 'Add this garden’s average frost dates and every date fills itself in.' : 'There’s no timing guide for this plant, so pick a planting date.' })); if (r0.p.out || r0.p.fall) frostFields(p) }
+  if (!r0.out) { p.append(el('p', { className: 'soft', textContent: r0.p.out || r0.p.fall ? 'Enter this garden’s ZIP code and every date fills itself in.' : 'There’s no timing guide for this plant, so pick a planting date.' })); if (r0.p.out || r0.p.fall) frostFields(p) }
   if (r0.canFall) choice(p, 'Season', [[false, 'Spring crop'], [true, 'Fall crop']], r0.fall, v => { if (v) o.fall = true; else delete o.fall; delete o.sow; delete o.date })
   if (gp?.out || !gp) choice(p, 'Starts as', [['seed', 'Seeds indoors'], ['sow', 'Seeds outside'], ['plant', 'Young plant']], r0.from, v => { o.from = v })
   if (r0.out) {
-    p.append(strip(o))
+    p.append(strip(o)); const lows = g.settings.climate?.lows, night = el('p', { className: 'soft' }); if (lows) { p.append(night); show(() => { const d = R().out; night.textContent = 'Nights usually dip to about ' + lows[Math.min(51, Math.floor(Core.between(d.slice(0, 4) + '-01-01', d) / 7))] + '° around ' + pretty(d) + '.' }) }
     if (!o.planted) {
       const base = r0.window?.from || r0.out, first = Core.plusDays(base < r0.out ? base : r0.out, -42), end = r0.window && r0.window.to > r0.out ? r0.window.to : r0.out, w = r0.window
       slider(p, 'out', r0.from === 'sow' ? 'Sow outside' : 'Plant outside', { min: 0, max: Core.between(first, end) + 42, get: () => Core.between(first, R().out), set: v => { const d = Core.plusDays(first, v); if (o.date && !R().p.perennial) delete o.date; o.sow = d }, say: v => pretty(Core.plusDays(first, v)), band: w ? () => [Core.between(first, w.from), Core.between(first, w.to)] : null })
@@ -607,7 +648,8 @@ function overview(p) {
   const s = garden().settings, g = garden(), i = el('input', { type: 'text', value: s.name, ariaLabel: 'Garden name', maxLength: 45, className: 'name' }); i.dataset.k = 'garden'
   i.onchange = () => { if (i.value.trim()) change(() => { s.name = i.value.trim() }); else i.value = s.name }
   p.append(el('div', { className: 'who' }, i))
-  if (!s.lastFrost || !s.firstFrost) p.append(el('p', { className: 'note', textContent: 'Start here: planting, sprouting and harvest dates are all counted from these two. Search “average frost dates” with your zip code.' }))
+  if (!s.lastFrost || !s.firstFrost) p.append(el('p', { className: 'note', textContent: 'Start here: enter the garden’s ZIP code and its frost dates, planting dates and harvest dates fill themselves in.' }))
+  skies(p); chillNote(p)
   frostFields(p)
   p.append(el('div', { className: 'soft', textContent: 'Soil' })); choice(p, 'Soil', [['sandy', 'Sandy'], ['loam', 'Loam'], ['clay', 'Clay']], s.soil, v => { s.soil = v })
   const l = el('div', { className: 'line' }); p.append(l); control(l, '＋ Draw a bed', () => setTool('Bed'), tool === 'Bed'); control(l, '＋ Add plants', () => setTool('Plant'))
@@ -751,6 +793,7 @@ function harvestLog(o) {
 function todo(p) {
   const now = today(), w = Core.week(garden(), year, now), s = garden().settings
   if (w.frost !== undefined) p.append(el('div', { className: 'card late', style: 'margin-top:12px' }, el('b', { textContent: 'Frost season is close' }), el('span', { textContent: 'Your average first frost is ' + pretty(Core.inYear(s.firstFrost, +year)) + '. Watch the forecast, and pick or cover anything tender.' })))
+  skies(p); chillNote(p)
   p.append(el('h3', { textContent: 'To do now' }))
   if (!w.now.length) p.append(el('p', { textContent: 'Nothing needs doing in the next week.' + (items().some(isPlant) ? '' : ' Add some plants and they’ll show up here when it’s time.') }))
   const g = el('div', { className: 'cards' }); p.append(g)
@@ -774,7 +817,7 @@ function schedulePage() {
   const p = $('#page'); p.replaceChildren(); fresheners = []
   const line = el('div', { className: 'line', style: 'margin-top:12px' }); p.append(line); for (const v of ['Timeline', 'Month', 'To do']) control(line, v, () => { sched = v; render() }, sched === v)
   const s = garden().settings
-  if (!s.lastFrost || !s.firstFrost) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'When does frost end and begin at ' + s.name + '?' }), el('span', { textContent: 'These two dates place everything else on the schedule.' })); frostFields(c); p.append(c) }
+  if (!s.lastFrost || !s.firstFrost) { const c = el('div', { className: 'card setup' }, el('b', { textContent: 'When does frost end and begin at ' + s.name + '?' }), el('span', { textContent: 'Enter a ZIP code to fill these in from local weather records.' })); frostFields(c); p.append(c) }
   if (!items().some(isPlant)) { p.append(el('p', { textContent: 'Nothing planned in ' + s.name + ' for ' + year + ' yet.' })); control(p.appendChild(el('div', { className: 'line' })), '＋ Add plants', () => setTool('Plant'), false, 'save') }
   else ({ Timeline: timeline, Month: monthView, 'To do': todo })[sched](p)
 }
@@ -1010,5 +1053,8 @@ $('#onlineLookup').onclick = online; $('#ownPlant').onclick = () => ownPlant()
 search.oninput = () => { category = -1; showCards() }
 search.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); online() } }
 
-load(); status(); shell()
+load(); outlook(); status(); shell()
+/* A link ending in #zip=12345 sets up a garden that has no place yet, so nothing has to be typed on a new device. */
+const asked2 = location.hash.match(/^#zip=(\d{5})$/); if (asked2) { history.replaceState(null, '', location.pathname + location.search); if (!garden().settings.place) findPlace(asked2[1]) }
+forecast(); setInterval(forecast, 6e5); document.addEventListener('visibilitychange', forecast); addEventListener('online', forecast)
 Sync.begin(linkUp); status()

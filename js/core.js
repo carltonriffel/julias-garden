@@ -93,6 +93,10 @@ function cleanGarden(g) {
   if (!g || !g.seasons || typeof g.seasons !== 'object') return null
   const s = g.settings || {}, out = { settings: { t: num(s.t) ? s.t : 0, made: num(s.made) ? s.made : 0, name: str(s.name, 45) || 'Home garden', w: s.w >= 4 && s.w <= 200 ? s.w : 50, h: s.h >= 4 && s.h <= 200 ? s.h : 24, soil: SOIL[s.soil] ? s.soil : 'loam' }, seasons: {} }; let lost = 0
   for (const k of ['lastFrost', 'firstFrost']) if (isMonthDay(s[k])) out.settings[k] = s[k]
+  const at = s.place, c = s.climate
+  if (at && /^\d{5}$/.test(at.zip) && [at.lat, at.lon].every(num)) out.settings.place = { zip: at.zip, name: str(at.name, 80) || at.zip, lat: at.lat, lon: at.lon, elev: num(at.elev) ? at.elev : 0 }
+  if (c && [c.last, c.first].every(a => Array.isArray(a) && a.length === 3 && a.every(isMonthDay))) out.settings.climate = { last: c.last, first: c.first, from: str(c.from, 160) || '', years: num(c.years) ? c.years : 0, thru: num(c.thru) ? c.thru : 0, ...(Array.isArray(c.lows) && c.lows.length === 52 && c.lows.every(num) ? { lows: c.lows } : {}) }
+  if (Number.isInteger(s.care) && s.care >= 0 && s.care <= 2) out.settings.care = s.care
   for (const [y, q] of Object.entries(g.seasons)) {
     const c = /^\d{4}$/.test(y) && cleanSeason(q)
     if (!c) return null
@@ -260,6 +264,12 @@ function windows(p, s, year) {
   return out
 }
 const mid = v => Math.round((v[0] + v.at(-1)) / 2)
+/* What the forecast says for a place, set by the page and never saved: the last cold night in sight, and rainy days. */
+const outlook = {}, spot = s => s.place ? s.place.lat + ',' + s.place.lon : ''
+function setOutlook(place, days, today, frost = 36) {
+  const cold = days.filter(d => d.date >= today && d.low <= frost)
+  outlook[spot({ place })] = { cold, wet: days.filter(d => d.date <= today && d.rain >= .4).map(d => d.date) }
+}
 /* Everything about one planting's year, worked out from its planting date.
    With no date of its own, it takes the first good day the frost dates allow. */
 function plan(o, g, year) {
@@ -267,7 +277,10 @@ function plan(o, g, year) {
   const from = o.from || (p.how === 'set' ? p.start ? 'seed' : 'plant' : p.fall && !p.out ? 'plant' : 'sow')
   const weeks = o.weeks || mid(p.start || [6]), germ = o.germ || p.germ || 10, water = o.water || Math.max(1, Math.round((p.water || 6) * SOIL[s.soil || 'loam']))
   const canFall = !!(p.out && p.fall), fall = !!p.fall && (!p.out || !!o.fall)
-  const window = windows(p, s, +year).find(w => w.kind === (fall ? 'fall' : 'out')), out = o.planted || o.sow || window?.from
+  const window = windows(p, s, +year).find(w => w.kind === (fall ? 'fall' : 'out')), tender = !fall && p.out?.[0] >= 0
+  let out = o.planted || o.sow || window?.from, held
+  /* A suggested date for something tender waits out any cold night already in the forecast. */
+  if (!o.planted && !o.sow && tender && window) { const c = outlook[spot(s)]?.cold.filter(d => d.date >= out && d.date <= window.to).at(-1); if (c) { held = c; out = plusDays(c.date, 1) } }
   const r = { p, from, weeks, germ, water, fall, canFall, window, out, auto: !o.planted && !o.sow, days: o.mature ? [o.mature, o.mature] : p.days && !p.perennial ? [P.range(p.days)[0], P.range(p.days).at(-1)] : null }
   if (!out) return o.date ? { ...r, harvest: [o.date, o.date] } : r
   if (from !== 'plant') { r.start = from === 'seed' ? plusDays(out, -weeks * 7) : out; r.sprout = plusDays(r.start, germ) }
@@ -275,11 +288,13 @@ function plan(o, g, year) {
   if (o.date) r.harvest = [o.date, o.date]
   if (o.over) r.end = o.over
   else if (r.harvest && !p.perennial) r.end = p.long ? first && first > r.harvest[1] ? first : plusDays(r.harvest[1], first ? 0 : 60) : plusDays(r.harvest[1], 14)
-  const tender = !fall && p.out?.[0] >= 0
+  r.tender = tender
   if (window) {
     const early = between(out, window.from), late = between(window.to, out), span = n => n > 13 ? Math.round(n / 7) + ' weeks' : n + (n > 1 ? ' days' : ' day')
     r.good = early <= 0 && late <= 0
     r.word = early > 0 ? span(early) + ' before the usual time.' + (tender ? ' A late frost could catch it.' : ' The soil may still be cold.') : late > 0 ? span(late) + ' after the usual time.' : early === 0 ? 'The first good day for it.' : 'A good time to plant.'
+    if (held) r.word = 'Moved later: ' + Math.round(held.low) + '° is forecast for ' + pretty(held.date) + '.'
+    else if (tender && !o.planted) { const c = outlook[spot(s)]?.cold.filter(d => d.date >= out).at(-1); if (c) { r.good = false; r.word = Math.round(c.low) + '° is forecast for ' + pretty(c.date) + '. Better to wait until after that.' } }
     if (tender && first && r.harvest && r.harvest[0] > first) { r.good = false; r.word += ' Frost usually comes before it’s ready.' }
   }
   return r
@@ -329,8 +344,8 @@ function week(g, year, today) {
   if (growing && season.logs.some(l => l.mode === 'Water')) for (const b of season.items) {
     const live = isBed(b) ? kids(season.items, b).filter(o => o.planted) : isPlant(b) && !b.parent && b.planted && !b.over ? [b] : []
     if (!live.length) continue
-    const last = lastWater(b, season) || live.map(o => lastWater(o, season)).filter(Boolean).sort().at(-1), ago = last ? between(last, today) : null
-    if (ago === null || ago >= Math.min(...live.map(o => plan(o, g, year).water))) now.push({ type: 'water', id: b.id, title: 'Water ' + b.name, note: ago === null ? 'Nothing logged yet' : 'Last watered ' + ago + ' days ago. Skip it if it has rained.', from: today })
+    const wet = outlook[spot(s)]?.wet.at(-1), poured = [lastWater(b, season) || live.map(o => lastWater(o, season)).filter(Boolean).sort().at(-1)].filter(Boolean), last = [...poured, ...(wet ? [wet] : [])].sort().at(-1), ago = last ? between(last, today) : null
+    if (ago === null || ago >= Math.min(...live.map(o => plan(o, g, year).water))) now.push({ type: 'water', id: b.id, title: 'Water ' + b.name, note: ago === null ? 'Nothing logged yet' : 'Last watered ' + ago + ' days ago' + (wet === last ? ', by rain.' : '.') + (outlook[spot(s)] ? '' : ' Skip it if it has rained.'), from: today })
   }
   const order = { harvest: 0, plant: 1, seed: 2, water: 3 }
   now.sort((a, b) => b.late - a.late || order[a.type] - order[b.type] || (a.from < b.from ? -1 : 1))
@@ -340,7 +355,9 @@ function week(g, year, today) {
   for (const p of P.list()) if (!have.has(p.id)) for (const w of windows(p, s, +today.slice(0, 4))) if (w.from <= today && w.to >= today) ideas.push({ plant: p, ...w })
   let frost
   if (s.firstFrost && today.slice(0, 4) === String(year)) { const n = between(today, inYear(s.firstFrost, +year)); if (n >= 0 && n <= 14) frost = n }
-  return { now, soon: once, ideas, frost }
+  /* Tender plants that are outside when a cold night is coming this week. */
+  const cold = (outlook[spot(s)]?.cold || []).filter(d => d.date >= today && d.date <= plusDays(today, 7)), risk = cold.length ? season.items.filter(o => isPlant(o) && o.planted && !o.over && plan(o, g, year).tender) : []
+  return { now, soon: once, ideas, frost, chill: risk.length ? { night: cold.reduce((a, b) => b.low < a.low ? b : a), plants: [...new Set(risk.map(o => o.name))] } : null }
 }
 
 /* ---------- seasons ---------- */
@@ -385,6 +402,6 @@ function calendarFile(g, year, stampText) {
   }
   return out.concat('END:VCALENDAR', '').join('\r\n')
 }
-return { FT, SOIL, newGarden, newSeason, plan, aim, stage, peak, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, across, longOf, shortOf, rowsOf, apartOf, setRows, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
+return { FT, SOIL, setOutlook, newGarden, newSeason, plan, aim, stage, peak, UNITS, clamp, uid, isPlant, isBed, isTree, grows, key, day, plusDays, between, isDate, isMonthDay, inYear, pretty, clean, cleanCustom, fromV1, blank, stamp, merge, same, guide, fits, across, longOf, shortOf, rowsOf, apartOf, setRows, spaceOf, refit, kids, crowding, windows, harvestOf, lastWater, week, nextSeason, rotation, harvests, calendarFile }
 })()
 if (typeof module !== 'undefined') module.exports = Core

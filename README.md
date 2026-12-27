@@ -20,6 +20,11 @@ Switch gardens and seasons at the top. Each garden has its own soil and frost da
 
 Press ⌘K or `/` to type a command, such as `Add 2 rows of carrots in Kitchen`. On the map, Tab reaches each item and the arrow keys move it.
 
+## Weather
+Each garden can have a ZIP code. Typing an address works too, but only its ZIP code is kept or sent. Frost dates come from up to 30 years of daily lows at nearby stations at a similar height, weighted by distance ([NOAA records](https://www.rcc-acis.org)), with [Open-Meteo](https://open-meteo.com) records as a fallback. The forecast is also from Open-Meteo, which is free for non-commercial use. It holds back suggested dates for tender plants, warns about cold nights, and counts rain as watering.
+
+A link ending in `#zip=` and a ZIP code sets up a garden that has no place yet.
+
 ## Where the garden is saved
 In the browser, under `gardenbook:v3`. Data from earlier versions (`v1`, `v2`) is copied across once and never changed.
 
@@ -30,6 +35,7 @@ To share gardens between devices, open Menu → Sync between devices. It uses on
 - `js/looks.js`: draws each plant
 - `js/scenery.js`: draws ground, fences, edging and structures
 - `js/core.js`: saving, merging, spacing, timing and seasons, with no page code
+- `js/weather.js`: frost dates and forecast
 - `js/sync.js`: sync through GitHub
 - `js/app.js`: the page
 
