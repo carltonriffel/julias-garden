@@ -172,3 +172,5 @@ test('the forecast holds back tender plants, warns about frost, and counts rain'
   S(g).logs.push({ id: 'l', t: 1, item: 'b', mode: 'Water', date: '2027-06-01', name: 'b' }); C.setOutlook(place, [], '2027-06-20'); eq.ok(C.week(g, '2027', '2027-06-20').now.some(t => t.type === 'water')); C.setOutlook(place, [{ date: '2027-06-19', low: 60, rain: .8 }], '2027-06-20'); eq.ok(!C.week(g, '2027', '2027-06-20').now.some(t => t.type === 'water'))
   const kept = C.clean({ ...C.blank(), gardens: { g: { ...g, settings: { ...g.settings, care: 1, climate: { last: ['03-20', '04-01', '04-10'], first: ['11-07', '11-01', '10-20'], from: 'X', years: 30, thru: 2026 } } } } }).doc.gardens.g.settings; eq.equal(kept.place.zip, '30303'); eq.equal(kept.climate.years, 30); eq.equal(kept.care, 1)
 })
+
+test('every script and stylesheet link carries the same version', () => { const v = [...require('node:fs').readFileSync(__dirname + '/../index.html', 'utf8').matchAll(/"(?:js|css)\/[\w.]+(\?v=\d+)?"/g)].map(m => m[1]); eq.ok(v.length > 7 && v[0]); eq.equal(new Set(v).size, 1) })

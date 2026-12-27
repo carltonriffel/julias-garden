@@ -39,4 +39,6 @@ To share gardens between devices, open Menu → Sync between devices. It uses on
 - `js/sync.js`: sync through GitHub
 - `js/app.js`: the page
 
+When any file in `js` or `css` changes, raise the `?v=` number on the links in `index.html`, so browsers fetch the new files together.
+
 Tests: `node --test`
