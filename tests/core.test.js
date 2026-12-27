@@ -155,3 +155,20 @@ test('every surface, fence, edging and structure draws, the same way each time',
   for (const [kind, l] of [['Path', Y.grounds], ['Fence', Y.fences], ['Edging', Y.edgings], ['Structure', Y.structures]]) each(l, k => Y.thumb(kind, k))
   eq.ok(Y.ground([[0, 0], [20000, 0]], 'woods', 400, 'a').length < 400000)
 })
+
+test('frost dates from daily lows: averages, careful and very safe', () => {
+  const W = require('../js/weather.js'), rows = []
+  for (let y = 1996; y < 2026; y++) for (let d = 0; d < 365; d++) { const date = new Date(Date.UTC(y, 0, 1 + d)).toISOString().slice(0, 10), last = 80 + (y - 1996); rows.push([date, d === 40 && y % 5 === 0 ? 'M' : String(d <= last || d >= 330 - (y - 1996) ? 30 : 55)]) }
+  rows.push(['2026-01-01', '20']); const s = W.summarize(rows); eq.equal(s.years, 30); eq.ok(s.last[0] < s.last[1] && s.last[1] < s.last[2]); eq.ok(s.first[0] > s.first[1] && s.first[1] > s.first[2]); eq.ok(Math.abs(s.last[0] - 94.5) < 1)
+  const b = W.blend([{ ...s, weight: 1 }]); eq.match(b.last[1], /^04-1\d$/); eq.equal(b.lows.length, 52); eq.equal(W.summarize([['2020-01-01', 'M']]), null)
+  eq.equal(W.zipOf('12345 Some St, Town GA 30303'), '30303'); eq.equal(W.zipOf('Main St'), undefined)
+  const near = W.nearby({ lat: 35, lon: -85, elev: 700 }, [{ name: 'Peak', ll: [-85, 35], elev: 2100, sids: ['a'], valid_daterange: [['1990-01-01', '2025-12-31']] }, { name: 'Far', ll: [-85.3, 35.2], elev: 750, sids: ['b'], valid_daterange: [['1990-01-01', '2025-12-31']] }, { name: 'Near', ll: [-85.05, 35.05], elev: 690, sids: ['c'], valid_daterange: [['1990-01-01', '2025-12-31']] }, { name: 'New', ll: [-85, 35], elev: 700, sids: ['d'], valid_daterange: [['2020-01-01', '2025-12-31']] }]); eq.deepEqual(near.map(a => a.name), ['Near', 'Far'])
+})
+test('the forecast holds back tender plants, warns about frost, and counts rain', () => {
+  const place = { zip: '30303', name: 'T', lat: 1.5, lon: 2.5, elev: 1 }, g = garden([bed('b'), plant('t', 'Tomato', 4, { parent: 'b' }), plant('k', 'Kale', 4, { parent: 'b' })], [], { ...frost, place }), T = S(g).items[1], K = S(g).items[2]
+  C.setOutlook(place, [{ date: '2027-04-19', low: 34, rain: 0 }, { date: '2027-04-21', low: 48, rain: 0 }], '2027-04-15')
+  eq.equal(C.plan(T, g, 2027).out, '2027-04-20'); eq.match(C.plan(T, g, 2027).word, /34° is forecast/); eq.equal(C.plan(K, g, 2027).out, '2027-03-13')
+  T.sow = '2027-04-16'; eq.match(C.plan(T, g, 2027).word, /Better to wait/); T.planted = '2027-04-14'; const c = C.week(g, '2027', '2027-04-15').chill; eq.deepEqual(c.plants, ['Tomato']); eq.equal(c.night.low, 34)
+  S(g).logs.push({ id: 'l', t: 1, item: 'b', mode: 'Water', date: '2027-06-01', name: 'b' }); C.setOutlook(place, [], '2027-06-20'); eq.ok(C.week(g, '2027', '2027-06-20').now.some(t => t.type === 'water')); C.setOutlook(place, [{ date: '2027-06-19', low: 60, rain: .8 }], '2027-06-20'); eq.ok(!C.week(g, '2027', '2027-06-20').now.some(t => t.type === 'water'))
+  const kept = C.clean({ ...C.blank(), gardens: { g: { ...g, settings: { ...g.settings, care: 1, climate: { last: ['03-20', '04-01', '04-10'], first: ['11-07', '11-01', '10-20'], from: 'X', years: 30, thru: 2026 } } } } }).doc.gardens.g.settings; eq.equal(kept.place.zip, '30303'); eq.equal(kept.climate.years, 30); eq.equal(kept.care, 1)
+})

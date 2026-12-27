@@ -209,3 +209,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 @media(orientation:portrait),(max-width:1000px){#ins:is([data-tool=Build],[data-tool=Ground]){columns:auto}}
 @media(max-width:760px){#under #tip{padding:0}#ruler{left:10px;bottom:8px}}
 #map{outline:none}
+
+/* place and weather */
+#ins .place input{width:148px;flex:none}.setup .place input{width:170px}.source{display:block;margin:4px 0 12px}
+.skies{display:flex;gap:2px;margin:8px 0;padding:8px 4px;border-radius:11px;background:#eef2e8;max-width:520px;break-inside:avoid}.skies>div{flex:1;display:flex;flex-direction:column;align-items:center;border-radius:8px;padding:3px 0;font:13px/1.35 system-ui}.skies b{font-weight:600;font-size:11.5px}.skies .cold{background:#d5e4ee}.skies .cold small{color:#2c6488;font-weight:600}
